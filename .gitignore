@@ -1,0 +1,24 @@
+# Build output
+target/
+*.log
+
+# Local data and secrets
+.env
+data/
+!data/.gitkeep
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test output
+surefire-reports/
+failsafe-reports/

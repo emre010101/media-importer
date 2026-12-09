@@ -1,0 +1,227 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE_URL="${CLI_API_BASE_URL:-http://127.0.0.1:8080}"
+API="${BASE_URL}/api/v1"
+
+usage() {
+  cat <<'EOF'
+media-importer CLI
+
+Usage:
+  media-importer add <magnet-or-http-url> [--title TITLE] [--year YEAR]
+  media-importer list [--status STATUS] [--query TEXT] [--page N] [--size N]
+  media-importer status <id>
+  media-importer watch <id> [--interval SECONDS]
+  media-importer pause <id>
+  media-importer resume <id>
+  media-importer retry <id>
+  media-importer cancel <id> [--delete-files]
+  media-importer files <id>
+  media-importer resolve <id> [--title TITLE] [--year YEAR] [--file-index N]
+  media-importer import <id>
+  media-importer health
+  media-importer help
+
+Environment:
+  CLI_API_BASE_URL  API base URL (default http://127.0.0.1:8080)
+  CLI_TIMEOUT       curl timeout in seconds (default 30)
+
+Every command prints the server's JSON response.
+EOF
+}
+
+die() {
+  echo "media-importer: $*" >&2
+  exit 1
+}
+
+json_escape() {
+  sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' | tr '\n' ' '
+}
+
+api_call() {
+  local method="$1"
+  local path="$2"
+  local body="${3:-}"
+  local tmp status
+  tmp="$(mktemp)"
+  local args=(-sS -X "$method" "${API}${path}" -H 'Accept: application/json' -o "$tmp" -w '%{http_code}')
+  if [[ -n "$body" ]]; then
+    args+=(-H 'Content-Type: application/json' --data "$body")
+  fi
+  if ! status="$(curl "${args[@]}" --max-time "${CLI_TIMEOUT:-30}")"; then
+    rm -f "$tmp"
+    die "could not reach ${API}${path}"
+  fi
+  cat "$tmp"
+  rm -f "$tmp"
+  if [[ "$status" -lt 200 || "$status" -ge 300 ]]; then
+    echo >&2
+    die "request failed with HTTP ${status}"
+  fi
+}
+
+get_field() {
+  local json="$1"
+  local field="$2"
+  if command -v jq >/dev/null 2>&1; then
+    jq -r --arg field "$field" '.[$field] // empty' <<<"$json"
+  else
+    sed -n "s/.*\"${field}\":\"\\([^\"]*\\)\".*/\\1/p" <<<"$json" | head -n1
+  fi
+}
+
+cmd="${1:-help}"
+shift || true
+
+case "$cmd" in
+  add)
+    source="${1:-}"
+    [[ -n "$source" ]] || die "add requires a magnet link or torrent URL"
+    shift || true
+    title=""
+    year=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --title) title="${2:-}"; shift 2 ;;
+        --year) year="${2:-}"; shift 2 ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    source_json="$(printf '%s' "$source" | json_escape)"
+    body="{\"source\":\"${source_json}\""
+    [[ -n "$title" ]] && body+=",\"title\":\"$(printf '%s' "$title" | json_escape)\""
+    [[ -n "$year" ]] && body+=",\"year\":${year}"
+    body+="}"
+    api_call POST /jobs "$body"
+    ;;
+
+  list)
+    page=0
+    size=20
+    filters=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --status)
+          status_arg="${2:-}"
+          [[ "$status_arg" =~ ^[A-Za-z_]+$ ]] || die "invalid status: ${status_arg}"
+          filters+="&status=${status_arg}"
+          shift 2
+          ;;
+        --query) filters+="&q=$(printf '%s' "${2:-}" | sed 's/ /%20/g')"; shift 2 ;;
+        --page)
+          page="${2:-0}"
+          [[ "$page" =~ ^[0-9]+$ ]] || die "page must be a number"
+          shift 2
+          ;;
+        --size)
+          size="${2:-20}"
+          [[ "$size" =~ ^[0-9]+$ ]] || die "size must be a number"
+          shift 2
+          ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    api_call GET "/jobs?page=${page}&size=${size}${filters}"
+    ;;
+
+  status)
+    [[ $# -ge 1 ]] || die "status requires a job id"
+    api_call GET "/jobs/$1"
+    ;;
+
+  files)
+    [[ $# -ge 1 ]] || die "files requires a job id"
+    api_call GET "/jobs/$1/files"
+    ;;
+
+  pause|resume|retry|import)
+    [[ $# -ge 1 ]] || die "${cmd} requires a job id"
+    api_call POST "/jobs/$1/${cmd}"
+    ;;
+
+  cancel)
+    [[ $# -ge 1 ]] || die "cancel requires a job id"
+    id="$1"
+    shift
+    delete="false"
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --delete-files) delete="true"; shift ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    api_call POST "/jobs/${id}/cancel?deleteFiles=${delete}"
+    ;;
+
+  resolve)
+    [[ $# -ge 1 ]] || die "resolve requires a job id"
+    id="$1"
+    shift
+    body="{"
+    separator=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --title)
+          body+="${separator}\"title\":\"$(printf '%s' "${2:-}" | json_escape)\""
+          separator=","
+          shift 2
+          ;;
+        --year)
+          body+="${separator}\"year\":${2:-}"
+          separator=","
+          shift 2
+          ;;
+        --file-index)
+          body+="${separator}\"fileIndex\":${2:-}"
+          separator=","
+          shift 2
+          ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    body+="}"
+    api_call POST "/jobs/${id}/resolve" "$body"
+    ;;
+
+  watch)
+    [[ $# -ge 1 ]] || die "watch requires a job id"
+    id="$1"
+    shift
+    interval=5
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --interval) interval="${2:-5}"; shift 2 ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    while true; do
+      state="$(api_call GET "/jobs/${id}")"
+      printf '%s\n' "$state"
+      status="$(get_field "$state" status)"
+      case "$status" in
+        COMPLETED|CANCELLED|FAILED|NEEDS_REVIEW) break ;;
+      esac
+      sleep "$interval"
+    done
+    ;;
+
+  health)
+    tmp="$(mktemp)"
+    status="$(curl -sS -o "$tmp" -w '%{http_code}' "${BASE_URL}/actuator/health" --max-time "${CLI_TIMEOUT:-30}")" \
+      || { rm -f "$tmp"; die "could not reach ${BASE_URL}/actuator/health"; }
+    cat "$tmp"
+    rm -f "$tmp"
+    [[ "$status" -ge 200 && "$status" -lt 300 ]] || die "health check failed with HTTP ${status}"
+    ;;
+
+  help|-h|--help)
+    usage
+    ;;
+
+  *)
+    usage >&2
+    die "unknown command: ${cmd}"
+    ;;
+esac

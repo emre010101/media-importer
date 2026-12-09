@@ -1,0 +1,94 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+spring:
+  application:
+    name: media-importer
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: media-importer-scheduler-
+  flyway:
+    enabled: false
+  sql:
+    init:
+      mode: never
+
+app:
+  database-path: ${DATABASE_PATH:./data/db/media-importer.db}
+  media:
+    root: ${MEDIA_ROOT:./data/media}
+    incomplete-dir: ${INCOMPLETE_DOWNLOAD_DIR:${MEDIA_ROOT:./data/media}/downloads/incomplete}
+    completed-dir: ${COMPLETED_DOWNLOAD_DIR:${MEDIA_ROOT:./data/media}/downloads/completed}
+    movies-dir: ${MOVIES_DIR:${MEDIA_ROOT:./data/media}/movies}
+  transmission:
+    rpc-url: ${TRANSMISSION_RPC_URL:http://127.0.0.1:9091/transmission/rpc}
+    username: ${TRANSMISSION_RPC_USERNAME:}
+    password: ${TRANSMISSION_RPC_PASSWORD:}
+    connect-timeout: ${TRANSMISSION_CONNECT_TIMEOUT:3s}
+    read-timeout: ${TRANSMISSION_READ_TIMEOUT:15s}
+    configure-session: ${TRANSMISSION_CONFIGURE_SESSION:true}
+    session-download-dir: ${TRANSMISSION_SESSION_DOWNLOAD_DIR:${COMPLETED_DOWNLOAD_DIR:${MEDIA_ROOT:./data/media}/downloads/completed}}
+    session-incomplete-dir: ${TRANSMISSION_SESSION_INCOMPLETE_DIR:${INCOMPLETE_DOWNLOAD_DIR:${MEDIA_ROOT:./data/media}/downloads/incomplete}}
+  download:
+    poll-interval: ${DOWNLOAD_POLL_INTERVAL_SECONDS:15}s
+    initial-delay: ${DOWNLOAD_INITIAL_DELAY_SECONDS:5}s
+    max-concurrent: ${MAX_CONCURRENT_DOWNLOADS:2}
+    stop-timeout: ${DOWNLOAD_STOP_TIMEOUT_SECONDS:30}s
+    metadata-timeout: ${DOWNLOAD_METADATA_TIMEOUT_SECONDS:900}s
+  imports:
+    auto-enabled: ${IMPORT_AUTO_ENABLED:true}
+    max-concurrent: ${MAX_CONCURRENT_IMPORTS:1}
+    max-retries: ${MAX_RETRIES:5}
+    minimum-free-disk-bytes: ${MIN_FREE_DISK_BYTES:1073741824}
+    poll-interval: ${IMPORT_POLL_INTERVAL_SECONDS:5}s
+    initial-delay: ${IMPORT_INITIAL_DELAY_SECONDS:2}s
+  source:
+    max-torrent-bytes: ${MAX_TORRENT_BYTES:10485760}
+    fetch-timeout: ${TORRENT_FETCH_TIMEOUT:20s}
+    max-redirects: ${TORRENT_MAX_REDIRECTS:5}
+    allow-http: ${ALLOW_HTTP_TORRENT_URLS:true}
+    allow-private-addresses: ${ALLOW_PRIVATE_TORRENT_HOSTS:false}
+  scheduler:
+    enabled: ${SCHEDULER_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+  health:
+    db:
+      enabled: true
+  info:
+    env:
+      enabled: true
+
+info:
+  app:
+    name: media-importer
+    description: Self-hosted media importer for Jellyfin
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: alpha
+
+logging:
+  level:
+    root: INFO
+    com.mediaimporter: ${LOG_LEVEL:INFO}
+    org.springframework.jdbc: WARN
