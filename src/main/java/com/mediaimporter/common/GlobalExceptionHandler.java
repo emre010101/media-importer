@@ -36,6 +36,27 @@ public class GlobalExceptionHandler {
         return response(HttpStatus.CONFLICT, "JOB_UPDATE_CONFLICT", exception.getMessage(), request, null);
     }
 
+    @ExceptionHandler(com.mediaimporter.jellyfin.JellyfinException.class)
+    public ResponseEntity<ApiError> handleJellyfin(
+            com.mediaimporter.jellyfin.JellyfinException exception, HttpServletRequest request) {
+        HttpStatus status = switch (exception.kind()) {
+            case DISABLED, NOT_CONFIGURED -> HttpStatus.CONFLICT;
+            case NOT_FOUND -> HttpStatus.NOT_FOUND;
+            case TIMEOUT -> HttpStatus.GATEWAY_TIMEOUT;
+            default -> HttpStatus.BAD_GATEWAY;
+        };
+        String code = switch (exception.kind()) {
+            case DISABLED -> "JELLYFIN_DISABLED";
+            case NOT_CONFIGURED -> "JELLYFIN_NOT_CONFIGURED";
+            case UNAUTHORIZED -> "JELLYFIN_UNAUTHORIZED";
+            case TIMEOUT -> "JELLYFIN_TIMEOUT";
+            case UNAVAILABLE -> "JELLYFIN_UNAVAILABLE";
+            case NOT_FOUND -> "JELLYFIN_NOT_FOUND";
+            case INVALID_RESPONSE -> "JELLYFIN_INVALID_RESPONSE";
+        };
+        return response(status, code, exception.getMessage(), request, null);
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiError> handleValidation(
             MethodArgumentNotValidException exception, HttpServletRequest request) {

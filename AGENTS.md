@@ -7,7 +7,9 @@ Guidance for humans and coding agents working on **media-importer**.
 A single Spring Boot service that accepts a magnet link or an HTTP(S) `.torrent`
 URL, drives Transmission over its JSON-RPC API, verifies the completed
 download, and publishes a Jellyfin-compatible movie folder. Transmission is the
-only downloader. Jellyfin is external and is never embedded in this project.
+only downloader. Jellyfin is optional: you can use an external server or the
+optional Compose `jellyfin` profile. An optional Astro/React dashboard is served
+by Nginx under the `web` profile; it only talks to the Media Importer API.
 
 Primary goals, in order:
 
@@ -15,8 +17,8 @@ Primary goals, in order:
    published atomically.
 2. **Keep state explicit and recoverable.** Every persisted status change goes
    through the state machine and is written to SQLite.
-3. **Stay small and self-hosted.** One application process, one SQLite file,
-   exactly two Compose services.
+3. **Stay small and self-hosted.** One application process and one SQLite file.
+   The default Compose stack runs the importer and Transmission.
 
 ## Repository layout
 
@@ -31,13 +33,15 @@ src/main/java/com/mediaimporter/
 ├── media/         offline title/year parsing and Jellyfin naming
 ├── source/        magnet/URL validation, SSRF guard, torrent fetching
 ├── system/        status endpoint
+├── jellyfin/      optional Jellyfin client, status, scan coalescing, posters
 └── transmission/  JSON-RPC client and wire models
 src/main/resources/
 ├── application.yml
 └── db/migration/V1__init.sql
 src/test/java/com/mediaimporter/   JUnit 5, Mockito, WireMock, SQLite tests
+web/                               optional Astro/React dashboard (Nginx)
 cli/                               Bash + PowerShell clients
-docs/                              architecture, deployment, E2E guide
+docs/                              architecture, deployment, frontend, Jellyfin, E2E
 ```
 
 Runtime flow: `JobController` → `JobService` → SQLite; scheduled
@@ -80,7 +84,19 @@ bash -n cli/media-importer
 
 # Compose validation without starting containers
 docker compose config
+docker compose --profile web config
+docker compose --profile jellyfin config
 ```
+
+Frontend (`web/`, Node available only for development/build/test):
+
+```powershell
+docker run --rm -v "${PWD}/web:/app" -v /app/node_modules -w /app node:22-alpine sh -c "npm ci && npm run test && npm run build"
+docker run --rm -v "${PWD}/web:/app" -v /app/node_modules -w /app mcr.microsoft.com/playwright:v1.65.2-noble sh -c "npm ci && npm run test:e2e"
+```
+
+The Playwright image tag must match the resolved `@playwright/test` version;
+the `mcr.microsoft.com/playwright` image ships the browsers.
 
 The Maven Wrapper may iterate over `.mvn/wrapper/maven-wrapper.properties`; keep
 that directory in the Docker build context (`.dockerignore` must not exclude
@@ -99,10 +115,23 @@ that directory in the Docker build context (`.dockerignore` must not exclude
   `Redactor` for anything derived from user input.
 - Persisted JSON field names are part of the API contract. Additive changes are
   preferred; renaming requires updating the CLI and docs.
-- New SQL belongs in a new `V2__*.sql` migration. Never edit `V1__init.sql`
-  after release.
+- Add schema changes in the next numbered Flyway migration. Keep previously
+  released migrations unchanged.
 - Keep transactions short. Scheduled coordinators call small service methods
   rather than holding a transaction across RPC or file I/O.
+
+## Frontend conventions (`web/`)
+
+- Astro static output only; no SSR, no Node.js runtime in production.
+- React islands for interactivity; TypeScript strict with `noUncheckedIndexedAccess`.
+- Tailwind CSS for styling; dark mode via `dark` class toggled by theme store.
+- All API calls go through `web/src/lib/api.ts` using relative same-origin `/api/v1/*` paths.
+- No direct frontend access to Transmission or Jellyfin; Nginx proxies `/api/*` to the backend.
+- Secrets (API keys, passwords) never appear in frontend code or assets.
+- Lucide React icons (PascalCase names: `Play`, `Folder`, `Users`, etc.).
+- Vitest + React Testing Library for unit tests; Playwright for browser smoke tests.
+- Match the Playwright Docker image tag to the resolved `@playwright/test`
+  version. The Lucide version is independent.
 
 ## State machine invariants
 
@@ -135,6 +164,13 @@ job would leave it unable to resume safely. Cancel it instead.
   atomically rename the complete movie directory.
 - Never overwrite an existing library directory or file. Raise
   `ImportConflictException` and move the job to `NEEDS_REVIEW`.
+- Write the import ownership marker before the atomic publish. Recovery must
+  verify the marker and video size before completing an interrupted import.
+- Movie deletion uses the completed job's recorded library path and validates
+  the video, imported subtitles, and enclosing directory before staging the
+  deletion. Keep the staging directory until the deletion timestamp commits.
+  Leave the completed job and raw source in SQLite. Re-download creates a new
+  job through normal queue validation.
 - Reject absolute paths, `..`, symlinked source files, symlinked library
   destinations, and source paths outside `COMPLETED_DOWNLOAD_DIR`.
 - Do not delete the configured download roots. `DownloadedFileCleaner` only
@@ -166,6 +202,14 @@ Important non-obvious settings:
   `TRANSMISSION_SESSION_DOWNLOAD_DIR` / `..._INCOMPLETE_DIR` at startup.
 - `SCHEDULER_ENABLED=false` disables background coordinators for maintenance.
 - `PUID`/`PGID` must own the host `data/` tree on Linux.
+- Jellyfin is optional. `JELLYFIN_INTEGRATION_ENABLED=false` is the default;
+  enabling it requires `JELLYFIN_API_KEY`. Failures must degrade status, never
+  fail imports. Scan requests are coalesced by `JellyfinScanCoordinator`.
+- Never expose the Jellyfin API key or raw Jellyfin admin payloads to the
+  browser/CLI. Poster images go through the bounded backend proxy endpoint.
+- The web dashboard must only call same-origin `/api/*`; it must not talk to
+  Transmission or Jellyfin directly. Keep `web` and `jellyfin` on loopback by
+  default.
 
 ## Testing expectations
 
@@ -186,6 +230,9 @@ Update the relevant document with behavior changes:
 - `README.md` — user-facing overview, API table, configuration.
 - `docs/architecture.md` — components, data model, state machine, recovery.
 - `docs/deployment.md` — Windows/Raspberry Pi operations and troubleshooting.
+- `docs/frontend.md` — optional dashboard architecture, development, tests.
+- `docs/jellyfin-integration.md` — optional Jellyfin client behavior and config.
+- `docs/future-homelab-integration.md` — explicit non-goals and future ideas.
 - `docs/e2e.md` — test procedures and observed results.
 - `AGENTS.md` — conventions and invariants (this file).
 

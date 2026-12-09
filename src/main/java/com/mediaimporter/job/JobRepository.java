@@ -19,7 +19,7 @@ public class JobRepository {
             torrent_hash, torrent_name, status, progress, download_rate, eta_seconds, total_bytes,
             downloaded_bytes, download_dir, target_path, library_path, failure_code, failure_message,
             review_reason, selected_file_index, retry_count, next_attempt_at, created_at, updated_at,
-            completed_at, version
+            completed_at, movie_deleted_at, version
             """;
 
     private static final RowMapper<Job> MAPPER = JobRepository::map;
@@ -30,19 +30,23 @@ public class JobRepository {
         this.jdbc = jdbc;
     }
 
-    public void insert(Job job) {
-        jdbc.sql("""
+    public boolean insert(Job job) {
+        int rows = jdbc.sql("""
                         INSERT INTO jobs (id, source, source_type, source_redacted, title_hint,
                             resolved_title, resolved_year, torrent_hash, torrent_name, status, progress,
                             download_rate, eta_seconds, total_bytes, downloaded_bytes, download_dir,
                             target_path, library_path, failure_code, failure_message, review_reason,
                             selected_file_index, retry_count, next_attempt_at, created_at, updated_at,
-                            completed_at, version)
-                        VALUES (:id, :source, :sourceType, :sourceRedacted, :titleHint, :resolvedTitle,
+                            completed_at, movie_deleted_at, version)
+                        SELECT :id, :source, :sourceType, :sourceRedacted, :titleHint, :resolvedTitle,
                             :resolvedYear, :torrentHash, :torrentName, :status, :progress, :downloadRate,
                             :etaSeconds, :totalBytes, :downloadedBytes, :downloadDir, :targetPath,
                             :libraryPath, :failureCode, :failureMessage, :reviewReason, :selectedFileIndex,
-                            :retryCount, :nextAttemptAt, :createdAt, :updatedAt, :completedAt, :version)
+                            :retryCount, :nextAttemptAt, :createdAt, :updatedAt, :completedAt, :movieDeletedAt, :version
+                        WHERE :sourceType <> 'TORRENT_URL' OR NOT EXISTS (
+                            SELECT 1 FROM jobs WHERE source_type = 'TORRENT_URL' AND source = :source
+                              AND status NOT IN ('COMPLETED', 'CANCELLED')
+                        )
                         """)
                 .param("id", job.id())
                 .param("source", job.source())
@@ -71,8 +75,10 @@ public class JobRepository {
                 .param("createdAt", job.createdAt().toString())
                 .param("updatedAt", job.updatedAt().toString())
                 .param("completedAt", job.completedAt() == null ? null : job.completedAt().toString())
+                .param("movieDeletedAt", job.movieDeletedAt() == null ? null : job.movieDeletedAt().toString())
                 .param("version", job.version())
                 .update();
+        return rows == 1;
     }
 
     public boolean update(Job job, long expectedVersion) {
@@ -103,6 +109,7 @@ public class JobRepository {
                             next_attempt_at = :nextAttemptAt,
                             updated_at = :updatedAt,
                             completed_at = :completedAt,
+                            movie_deleted_at = :movieDeletedAt,
                             version = :version
                         WHERE id = :id AND version = :expectedVersion
                         """)
@@ -131,6 +138,7 @@ public class JobRepository {
                 .param("nextAttemptAt", job.nextAttemptAt() == null ? null : job.nextAttemptAt().toString())
                 .param("updatedAt", job.updatedAt().toString())
                 .param("completedAt", job.completedAt() == null ? null : job.completedAt().toString())
+                .param("movieDeletedAt", job.movieDeletedAt() == null ? null : job.movieDeletedAt().toString())
                 .param("version", job.version())
                 .param("id", job.id())
                 .param("expectedVersion", expectedVersion)
@@ -198,10 +206,10 @@ public class JobRepository {
                 .list();
     }
 
-    public List<Job> findPage(JobStatus status, String query, int limit, int offset) {
-        QueryParts parts = queryParts(status, query);
+    public List<Job> findPage(List<JobStatus> statuses, String query, Boolean movieDeleted, int limit, long offset) {
+        QueryParts parts = queryParts(statuses, query, movieDeleted);
         return jdbc.sql("SELECT " + COLUMNS + " FROM jobs" + parts.where()
-                        + " ORDER BY created_at DESC LIMIT :limit OFFSET :offset")
+                        + " ORDER BY created_at DESC, id LIMIT :limit OFFSET :offset")
                 .params(parts.params())
                 .param("limit", limit)
                 .param("offset", offset)
@@ -209,8 +217,8 @@ public class JobRepository {
                 .list();
     }
 
-    public long count(JobStatus status, String query) {
-        QueryParts parts = queryParts(status, query);
+    public long count(List<JobStatus> statuses, String query, Boolean movieDeleted) {
+        QueryParts parts = queryParts(statuses, query, movieDeleted);
         Long count = jdbc.sql("SELECT COUNT(*) FROM jobs" + parts.where())
                 .params(parts.params())
                 .query(Long.class)
@@ -220,6 +228,20 @@ public class JobRepository {
 
     public boolean existsByTorrentHash(String hash) {
         return findByTorrentHash(hash).isPresent();
+    }
+
+    public boolean hasOtherLibraryOwner(Job job) {
+        return jdbc.sql("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM jobs
+                            WHERE library_path = :path AND id <> :id
+                              AND status = 'COMPLETED' AND movie_deleted_at IS NULL
+                        )
+                        """)
+                .param("path", job.libraryPath())
+                .param("id", job.id())
+                .query(Boolean.class)
+                .single();
     }
 
     public int countByStatus(JobStatus status) {
@@ -235,12 +257,16 @@ public class JobRepository {
         return count == null ? 0 : count.intValue();
     }
 
-    private QueryParts queryParts(JobStatus status, String query) {
+    private QueryParts queryParts(List<JobStatus> statuses, String query, Boolean movieDeleted) {
         List<String> clauses = new ArrayList<>();
         java.util.Map<String, Object> params = new java.util.LinkedHashMap<>();
-        if (status != null) {
-            clauses.add("status = :status");
-            params.put("status", status.name());
+        if (!statuses.isEmpty()) {
+            clauses.add("status IN (:statuses)");
+            params.put("statuses", statuses.stream().map(JobStatus::name).toList());
+        }
+        if (movieDeleted != null) {
+            clauses.add("status = 'COMPLETED' AND library_path IS NOT NULL");
+            clauses.add(movieDeleted ? "movie_deleted_at IS NOT NULL" : "movie_deleted_at IS NULL");
         }
         if (query != null && !query.isBlank()) {
             clauses.add("(LOWER(source_redacted) LIKE :query OR LOWER(COALESCE(torrent_name, '')) LIKE :query"
@@ -284,6 +310,7 @@ public class JobRepository {
                 Instant.parse(rs.getString("created_at")),
                 Instant.parse(rs.getString("updated_at")),
                 instant(rs, "completed_at"),
+                instant(rs, "movie_deleted_at"),
                 rs.getLong("version"));
     }
 

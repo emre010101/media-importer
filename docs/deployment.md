@@ -6,8 +6,9 @@ This guide covers the supported self-hosted deployments:
 - **Raspberry Pi 5** with 64-bit Raspberry Pi OS (ARM64)
 - Any Linux host with Docker Engine + Compose v2 (AMD64 or ARM64)
 
-Jellyfin is not part of this stack. The importer writes a Jellyfin-compatible
-library; point an existing Jellyfin server at it.
+The default Compose stack is the importer plus Transmission. Optional profiles add a web dashboard (`--profile web`) and/or a Jellyfin container (`--profile jellyfin`). You can also keep Jellyfin external; the importer writes a Jellyfin-compatible library.
+
+Optional/Jellyfin-specific behavior is documented in `docs/jellyfin-integration.md` and the dashboard in `docs/frontend.md`.
 
 ## 1. Prerequisites
 
@@ -38,7 +39,8 @@ media-importer/
 │   │   └── movies/          # Jellyfin library
 │   └── appdata/
 │       ├── media-importer/  # SQLite DB
-│       └── transmission/    # Transmission config/state
+│       ├── transmission/    # Transmission config/state
+│       └── jellyfin/        # optional profile: config/ + cache/
 └── ...
 ```
 
@@ -56,6 +58,9 @@ mkdir -p data/media/downloads/incomplete \
          data/media/movies \
          data/appdata/media-importer \
          data/appdata/transmission
+
+# Only when using the optional Jellyfin profile:
+mkdir -p data/appdata/jellyfin/config data/appdata/jellyfin/cache
 
 sudo chown -R 1000:1000 data
 ```
@@ -81,6 +86,11 @@ New-Item -ItemType Directory -Force `
   data\media\movies, `
   data\appdata\media-importer, `
   data\appdata\transmission | Out-Null
+
+# Only when using the optional Jellyfin profile:
+New-Item -ItemType Directory -Force `
+  data\appdata\jellyfin\config, `
+  data\appdata\jellyfin\cache | Out-Null
 ```
 
 Keep the repository on a local NTFS drive (not a network share). SQLite over
@@ -135,6 +145,30 @@ TRANSMISSION_MEMORY_LIMIT=768m
 TRANSMISSION_PEER_PORT=51413
 ```
 
+Optional services:
+
+```dotenv
+# Web dashboard (profile web), loopback by default.
+WEB_BIND_ADDRESS=127.0.0.1
+WEB_PORT=3000
+WEB_MEMORY_LIMIT=128m
+
+# Jellyfin container (profile jellyfin), loopback by default.
+JELLYFIN_BIND_ADDRESS=127.0.0.1
+JELLYFIN_PORT=8096
+JELLYFIN_MEMORY_LIMIT=1g
+
+# Backend Jellyfin integration (optional; needs an API key).
+JELLYFIN_INTEGRATION_ENABLED=false
+JELLYFIN_BASE_URL=http://jellyfin:8096
+JELLYFIN_PUBLIC_URL=http://localhost:8096
+JELLYFIN_API_KEY=
+JELLYFIN_AUTO_SCAN=true
+```
+
+Only enable the backend integration after creating an API key in Jellyfin. See
+`docs/jellyfin-integration.md`.
+
 Do not expose `9091`. If you change `TRANSMISSION_RPC_USERNAME` or
 `TRANSMISSION_RPC_PASSWORD`, keep both services in sync; Compose passes the same
 values to both.
@@ -149,6 +183,17 @@ docker compose up -d --build
 docker compose ps
 ```
 
+Optional profiles:
+
+```bash
+docker compose --profile web up -d --build
+docker compose --profile jellyfin up -d --build
+docker compose --profile web --profile jellyfin up -d --build
+```
+
+Disable an optional service by recreating without its profile (for example
+`docker compose up -d`), or stop it with
+`docker compose --profile web stop web`. Volumes under `data/` are retained.
 On Windows PowerShell the same commands work in the repository directory.
 
 Expected state: both containers `running`, and both become `healthy` within the
@@ -243,7 +288,12 @@ verification used an AMD64 host and could not execute an ARM64 container.
 ## 6. Jellyfin integration
 
 Jellyfin can run on the host, in another container, or on another machine as
-long as it can read the library.
+long as it can read the library. You can also start the optional container with
+`docker compose --profile jellyfin up -d --build`; it mounts `data/media/movies`
+read-only and binds to loopback by default. See `docs/jellyfin-integration.md`
+for API-key configuration and scan behavior.
+
+For a host install, another container, or another machine:
 
 | Jellyfin deployment | Library path to add |
 | --- | --- |
@@ -260,9 +310,24 @@ If Jellyfin cannot see new files, trigger a library scan or enable real-time
 monitoring. File permissions must allow the Jellyfin user to read the movie
 files and traverse the directories.
 
-## 7. Remote access
+## 7. Optional web dashboard
 
-The API has no authentication. Do not publish it beyond loopback.
+The dashboard is a static Astro/React app served by Nginx. Enable it with:
+
+```bash
+docker compose --profile web up -d --build
+```
+
+It listens on `127.0.0.1:${WEB_PORT}` (default `3000`) and proxies `/api/*` to
+`media-importer` over the Docker network. The browser never receives Jellyfin or
+Transmission credentials. As with the API, there is no dashboard authentication
+yet; keep it on loopback or a trusted network.
+
+See `docs/frontend.md` for UI development, tests, and environment variables.
+
+## 8. Remote access
+
+The API and dashboard have no authentication. Do not publish them beyond loopback.
 
 SSH tunnel from your workstation:
 
@@ -274,7 +339,7 @@ Then use `http://127.0.0.1:8080` locally, including Swagger UI. If you must
 expose it through a reverse proxy, terminate TLS and add authentication at the
 proxy; do not forward the port directly.
 
-## 8. Operations
+## 9. Operations
 
 ### Logs
 
@@ -350,7 +415,7 @@ If a new release fails, restore the backup and the previous image. Schema
 migrations are forward-only; do not run an older image against a newer schema
 without a database restore.
 
-## 9. Resource tuning
+## 10. Resource tuning
 
 | Setting | Default | Guidance |
 | --- | --- | --- |
@@ -365,7 +430,7 @@ without a database restore.
 Do not lower the JVM stack (`-Xss512k`) or remove `--enable-native-access`;
 those are deliberate settings for the constrained runtime.
 
-## 10. Troubleshooting
+## 11. Troubleshooting
 
 ### Container restarts or is unhealthy
 

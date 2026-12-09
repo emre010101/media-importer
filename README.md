@@ -3,16 +3,17 @@
 Self-hosted movie importer for Jellyfin. Give it a magnet link or an HTTP(S)
 `.torrent` URL; it submits the torrent to Transmission over JSON-RPC, watches
 the download, verifies it, and publishes a clean movie folder into your
-Jellyfin library. Everything runs as two Docker services: **media-importer** and
-**Transmission**. Jellyfin stays external.
+Jellyfin library. The core stack is two Docker services: **media-importer** and
+**Transmission**. Jellyfin and an optional **web dashboard** (Nginx + static Astro/React app) can be enabled with Compose profiles. Jellyfin can be run as an optional third service or used as an existing external server.
 
 - Java 25 / Spring Boot 4.2, Maven Wrapper, SQLite (WAL), Flyway, Actuator,
   OpenAPI/Swagger.
+- Optional frontend: Astro (static), React islands, TypeScript, Tailwind, served by Nginx (no Node.js in production).
 - No PostgreSQL, Redis, Kafka, message broker, or native image.
 - Works on Linux ARM64 (Raspberry Pi 5) and AMD64 (Windows Docker Desktop,
   Linux servers) with the same `compose.yaml`.
-- Source code is never exposed raw: the API shows a redacted source and the
-  torrent hash only.
+- The API exposes a redacted torrent source and its hash. SQLite retains the
+  original source for re-download.
 
 ## Features
 
@@ -32,24 +33,36 @@ Jellyfin library. Everything runs as two Docker services: **media-importer** and
   external changes; resolve title/year/file index and re-import.
 - **Versioned API** under `/api/v1`, pagination/filtering, structured errors,
   health/status endpoints, and redacted source values.
+- **Optional Jellyfin integration**: backend-only API key, bounded timeouts,
+  coalesced library refreshes after imports, safe library summary and poster
+  proxy. Jellyfin failures never fail an import; indexing is reported as
+  unknown rather than assumed.
+- **Optional web dashboard**: static Astro + React + Tailwind UI served by
+  Nginx, same-origin `/api` proxy, no Node.js runtime, no direct Transmission
+  or Jellyfin credentials in the browser.
 - **CLI** in Bash and PowerShell with JSON output.
+- **Movie deletion and re-download** through the dashboard, CLI, or API. Saved
+  torrent sources stay available after the imported files are removed.
 - **Recovery** after restart for interrupted submissions and imports, plus
-  duplicate/adoption handling.
+  detection of duplicate jobs and interrupted deletions.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     CLI["CLI<br/>Bash / PowerShell"] -->|"JSON over HTTP"| API["media-importer<br/>Spring Boot 4.2 / Java 25"]
+    WEB["Web dashboard<br/>(optional)"] -->|"/api proxy"| API
     API --> DB[("SQLite<br/>jobs, events, files")]
     API --> SCHED["Coordinators<br/>download / verify / import"]
     SCHED <-->|"JSON-RPC 2.0<br/>session_get / torrent_add / torrent_get"| TR["Transmission 4.1"]
+    SCHED -->|"optional API calls"| JF["Jellyfin<br/>(external or profile)"]
     TR --> DL[("downloads/<br/>incomplete + completed")]
     SCHED -->|"copy + SHA-256 +<br/>atomic rename"| LIB[("movies/<br/>Jellyfin library")]
-    LIB --> JF["Jellyfin<br/>(external)"]
+    LIB --> JF
 ```
 
-Both containers mount the same media root:
+The importer and Transmission containers mount the same media root; the
+optional Jellyfin profile mounts `movies` read-only:
 
 ```text
 <MEDIA_ROOT>/
@@ -129,6 +142,40 @@ Then browse `http://127.0.0.1:8080/swagger-ui.html`.
 See [docs/deployment.md](docs/deployment.md) for Raspberry Pi and Windows
 walkthroughs, permissions, upgrades, backups, and troubleshooting.
 
+## Delete an imported movie and download it again
+
+In the dashboard, open **Library → Imported movies**, find the movie, and
+confirm **Delete movie**. The importer permanently deletes the video and its
+imported subtitles. The completed job and its original magnet link or torrent
+URL stay in SQLite. In **Library → Saved torrents**, select **Download again**
+to queue a new job. These views work with Jellyfin disabled. When Jellyfin
+auto-scan is enabled, deleting a movie also queues a library refresh.
+
+The importer refuses deletion if it cannot verify the movie folder or if the
+folder contains files outside the recorded import, such as manually added
+posters. Move those extra files elsewhere before retrying. An interrupted
+deletion can be finished by running the same command again.
+
+Set `job_id` or `$jobId` to the completed job ID returned by the first command.
+
+```bash
+./cli/media-importer list --movie-deleted false
+./cli/media-importer delete-movie "$job_id" --yes
+./cli/media-importer list --movie-deleted true
+./cli/media-importer redownload "$job_id"
+```
+
+```powershell
+.\cli\media-importer.ps1 list -MovieDeleted false
+.\cli\media-importer.ps1 delete-movie $jobId -Yes
+.\cli\media-importer.ps1 list -MovieDeleted true
+.\cli\media-importer.ps1 redownload $jobId
+```
+
+A new download needs the original torrent to be available. A saved URL is
+fetched again and may have expired. Magnet re-downloads also reuse the selected
+file index when the previous import used one.
+
 ## CLI
 
 Both clients print the server's JSON response. Set `CLI_API_BASE_URL`
@@ -171,10 +218,12 @@ roots).
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/v1/jobs` | Queue a magnet or HTTP(S) `.torrent` URL. Returns `202` + `Location`. |
-| `GET` | `/api/v1/jobs` | List jobs. Query: `status`, `q`, `page` (0-based), `size` (1-100). |
-| `GET` | `/api/v1/jobs/{id}` | Job detail, including `allowedTransitions`. |
-| `GET` | `/api/v1/jobs/{id}/events` | Persisted state-transition history. |
+| `GET` | `/api/v1/jobs` | List jobs. Filters include comma-separated `status`, search `q`, and `movieDeleted=true\|false` for completed imports. Pagination uses `page` (0-based) and `size` (1–100). |
+| `GET` | `/api/v1/jobs/{id}` | Job details, including `allowedTransitions` and nullable `movieDeletedAt`. |
+| `GET` | `/api/v1/jobs/{id}/events` | Persisted job history, including movie deletion. |
 | `GET` | `/api/v1/jobs/{id}/files` | Torrent file list with wanted/video flags. |
+| `DELETE` | `/api/v1/jobs/{id}/movie` | Delete imported files and return the retained completed job. Safe to repeat. |
+| `POST` | `/api/v1/jobs/{id}/redownload` | Queue a new job from a deleted movie's saved source. Returns `202` and a new `Location`. |
 | `POST` | `/api/v1/jobs/{id}/pause` | Pause a queued/downloading job. |
 | `POST` | `/api/v1/jobs/{id}/resume` | Resume a paused job. |
 | `POST` | `/api/v1/jobs/{id}/retry` | Retry a `FAILED` or `NEEDS_REVIEW` job. |
@@ -182,6 +231,14 @@ roots).
 | `POST` | `/api/v1/jobs/{id}/resolve` | Resolve `NEEDS_REVIEW` with `title`, `year`, `fileIndex`. |
 | `POST` | `/api/v1/jobs/{id}/import` | Explicitly import a `READY_TO_IMPORT` job (needed when auto-import is disabled). |
 | `GET` | `/api/v1/status` | App/Transmission/storage/job summary. |
+| `GET` | `/api/v1/jellyfin/status` | Optional Jellyfin integration status (never fails import pipeline). |
+| `POST` | `/api/v1/jellyfin/scan` | Request a coalesced Jellyfin library refresh (`202`). |
+| `POST` | `/api/v1/jellyfin/library/scan` | Alias for `/api/v1/jellyfin/scan`. |
+| `GET` | `/api/v1/jellyfin/library?q=&limit=` | List movies through the backend (poster URLs point back to this API). |
+| `GET` | `/api/v1/jellyfin/libraries` | List Jellyfin libraries/drives. |
+| `GET` | `/api/v1/jellyfin/movies/{itemId}` | Details for a single Jellyfin movie item. |
+| `GET` | `/api/v1/jellyfin/sessions` | Active Jellyfin playback sessions. |
+| `GET` | `/api/v1/jellyfin/items/{itemId}/poster` | Backend-proxied poster image (validated ID + size cap). |
 | `GET` | `/actuator/health` | Liveness/readiness health. |
 | `GET` | `/v3/api-docs`, `/swagger-ui.html` | OpenAPI document / Swagger UI. |
 
@@ -237,6 +294,21 @@ The most important application settings:
 | `MAX_RETRIES` | `5` | Submission retry limit with exponential backoff. |
 | `MAX_TORRENT_BYTES` | `10485760` | Maximum accepted `.torrent` payload. |
 | `TORRENT_FETCH_TIMEOUT` | `20s` | HTTP fetch timeout for `.torrent` URLs. |
+| `JELLYFIN_INTEGRATION_ENABLED` | `false` | Enable optional Jellyfin API integration. |
+| `JELLYFIN_BASE_URL` | `http://jellyfin:8096` | Backend-to-Jellyfin URL (Docker network for the profile). |
+| `JELLYFIN_PUBLIC_URL` | `http://localhost:8096` | URL shown as a link in the dashboard. |
+| `JELLYFIN_API_KEY` | unset | Jellyfin API key (backend only). Required when integration is enabled. |
+| `JELLYFIN_AUTO_SCAN` | `true` | Refresh Jellyfin after successful imports and movie deletions. |
+| `JELLYFIN_SCAN_DEBOUNCE_SECONDS` | `30` | Coalescing window for scan requests. |
+| `JELLYFIN_SCAN_CHECK_INTERVAL_SECONDS` | `5` | Scheduler check interval for pending scans. |
+| `JELLYFIN_MAX_POSTER_BYTES` | `5242880` | Maximum poster size proxied by the backend. |
+| `WEB_PORT` | `3000` | Host port for the optional web profile. |
+| `WEB_BIND_ADDRESS` | `127.0.0.1` | Bind address for the web dashboard. |
+| `WEB_MEMORY_LIMIT` | `128m` | Web container memory limit. |
+| `JELLYFIN_PORT` | `8096` | Host port for the optional Jellyfin container. |
+| `JELLYFIN_BIND_ADDRESS` | `127.0.0.1` | Bind address for the Jellyfin container. |
+| `JELLYFIN_CONFIG_DIR` / `JELLYFIN_CACHE_DIR` | `./data/appdata/jellyfin/...` | Host paths for Jellyfin config and cache. |
+| `JELLYFIN_MEMORY_LIMIT` | `1g` | Jellyfin container memory limit. |
 | `TORRENT_MAX_REDIRECTS` | `5` | Maximum manually validated redirects. |
 | `ALLOW_HTTP_TORRENT_URLS` | `true` | Allow plain HTTP `.torrent` URLs (HTTPS is recommended). |
 | `ALLOW_PRIVATE_TORRENT_HOSTS` | `false` | Allow LAN/private addresses for torrent URLs; leave off unless you trust every source. |
@@ -245,6 +317,9 @@ The most important application settings:
 | `APP_MEMORY_LIMIT` | `512m` | Importer container memory limit. |
 | `TRANSMISSION_MEMORY_LIMIT` | `512m` | Transmission container memory limit. |
 | `SCHEDULER_ENABLED` | `true` | Disable background scheduling for special/maintenance runs. |
+
+See `docs/frontend.md` and `docs/jellyfin-integration.md` for the optional
+profiles and their behavior.
 
 The JVM runs with `-XX:MaxRAMPercentage=50`, Serial GC, and a 512 KB stack:
 approximately a 256 MB heap inside the default 512 MB container.
@@ -262,8 +337,9 @@ approximately a 256 MB heap inside the default 512 MB container.
   `NEEDS_REVIEW`.
 - Path traversal, absolute paths, symlinked downloads, symlinked library
   destinations, and source paths outside the download roots are rejected.
-- A crash after publishing but before the DB commit is recovered by adopting
-  the already-published file when its size matches the verified file.
+- After a crash between publish and the database commit, recovery checks the
+  folder's importer ownership marker and the verified video size before
+  completing the job.
 - Source downloads are deleted only after a successful publish. Cancellation
   keeps files by default; destructive cleanup is opt-in and cannot delete the
   configured roots themselves.
@@ -272,7 +348,7 @@ approximately a 256 MB heap inside the default 512 MB container.
 
 ## Security model
 
-- API access is localhost-only by default. Compose publishes only
+- API access is localhost-only by default. Compose publishes the API on
   `127.0.0.1:${APP_PORT}:8080`; Transmission RPC is not published at all.
 - The API has no authentication: expose it only through an SSH tunnel or a
   reverse proxy that adds authentication and TLS.
@@ -281,24 +357,51 @@ approximately a 256 MB heap inside the default 512 MB container.
   The DNS guard reduces but cannot completely eliminate DNS-rebinding races
   (`HttpClient` re-resolves the name); keep `ALLOW_PRIVATE_TORRENT_HOSTS=false`
   and only submit sources you trust.
-- Magnets and URLs are stored only as redacted values in API responses and
-  logs: `magnet:?xt=urn:btih:<hash>` or `https://host/<redacted>`.
+- SQLite keeps the original source for resubmission. API responses and logs
+  use redacted values such as `magnet:?xt=urn:btih:<hash>` and
+  `https://host/<redacted>`.
 - Containers run non-root with a read-only root filesystem (the importer), a
   dedicated exec-capable `/tmp` tmpfs for the SQLite native library, dropped
   privileges via `no-new-privileges`, and resource/log limits.
 - Transmission is reachable only on the private Compose network, with a host
   whitelist limited to `transmission,localhost,127.0.0.1`.
+- The optional `web` and `jellyfin` containers bind to `127.0.0.1` by default.
+  The dashboard is a static Nginx image with no credentials or server runtime;
+  it proxies only same-origin `/api/*`. The Jellyfin API key stays on the
+  backend and is never returned to the dashboard or CLI. The poster endpoint
+  validates item IDs and caps image bytes.
 
 ## Tests and verification
 
-What was actually executed in this workspace:
+The movie-library update passed all 87 backend tests and packaged successfully
+with `mvn verify` in the Java 25 Docker image. The frontend passed 17 unit tests,
+2 Chromium tests, and the static build. `npm audit` reported zero vulnerabilities
+after the Astro and Vitest updates. Bash and PowerShell smoke checks verified
+confirmation, request routes, and search encoding with mocked HTTP calls.
+Compose configuration validated for the default stack and each optional profile.
 
-- `mvn test` inside `maven:3.10.2-eclipse-temurin-25-noble`: **59 tests, 0
+Earlier deployment drills in this workspace recorded the following results.
+
+- `mvn test` inside `maven:3.10.2-eclipse-temurin-25-noble`: **81 tests, 0
   failures, 0 errors** (state machine, naming/subtitles, path safety, redaction,
   SQLite/Flyway repositories, media planning, file import/staging/conflict
   handling, SSRF guard, torrent fetching/redirects, WireMock Transmission RPC
   including stop confirmation, completion detection, magnet metadata timeout,
-  active-only torrent hash uniqueness).
+  active-only torrent hash uniqueness, and WireMock Jellyfin client/scan
+  integration).
+- `cd web && npm run test` (Vitest + Testing Library in `node:22-alpine`):
+  **17 tests, 0 failures**. `npm run build` (`astro check` + static build):
+  success.
+- `cd web && npm run test:e2e` in `mcr.microsoft.com/playwright:v1.65.2-noble`:
+  **1 Playwright smoke test, 0 failures** (build + mocked API navigation/add
+  flow, no live backend needed).
+- `docker compose config`, `docker compose --profile web config`, and
+  `docker compose --profile jellyfin config`: valid (services resolve as
+  expected). Backend and web images built successfully.
+- `docker compose --profile web up -d`: `media-importer` and
+  `media-importer-web` healthy. `http://127.0.0.1:3000/healthz` returned `ok`;
+  the Nginx `/api` proxy returned `/api/v1/status` `UP` with Transmission
+  connected and `/api/v1/jellyfin/status` `DISABLED` / `indexing=unknown`.
 - `mvn -DskipTests package` and the multi-stage Docker image build: success.
 - `docker compose up -d --build` on Docker Desktop AMD64: both services
   healthy; `/api/v1/status` reported `UP`, Transmission `4.1.4`, and matching
@@ -314,10 +417,13 @@ What was actually executed in this workspace:
   status, files, add with title/year, cancel, error handling).
 
 Not verified here: a real public torrent download (no tracker/peer dependency
-was available in the test environment) and a full ARM64 image build (Docker
-Desktop lacks ARM64 binfmt execution on this AMD64 host; the multi-arch base
-images and the Linux/aarch64 SQLite native library were verified instead).
-See [docs/e2e.md](docs/e2e.md) for a real-torrent walkthrough and failure drills.
+was available in the test environment), a live Jellyfin 10.11 instance or the
+`jellyfin` Compose profile (Jellyfin calls are covered by WireMock; the profile
+config validates but the container was not started), a full ARM64 image build or
+ARM64 runtime (Docker Desktop lacks ARM64 binfmt execution on this AMD64 host;
+the multi-arch base images and the Linux/aarch64 SQLite native library were
+verified instead), and Raspberry Pi 5 runtime resource measurements. See
+[docs/e2e.md](docs/e2e.md) for a real-torrent walkthrough and failure drills.
 
 ## Documentation
 
@@ -325,6 +431,12 @@ See [docs/e2e.md](docs/e2e.md) for a real-torrent walkthrough and failure drills
   persistence, concurrency, recovery, design decisions.
 - [docs/deployment.md](docs/deployment.md) — Windows and Raspberry Pi 5
   deployment, permissions, backups, upgrades, troubleshooting.
+- [docs/frontend.md](docs/frontend.md) — optional dashboard architecture,
+  development, tests, and limits.
+- [docs/jellyfin-integration.md](docs/jellyfin-integration.md) — optional
+  Jellyfin client, scan coalescing, API key handling, and errors.
+- [docs/future-homelab-integration.md](docs/future-homelab-integration.md) —
+  explicit non-goals and plausible next steps.
 - [docs/e2e.md](docs/e2e.md) — end-to-end test guide and observed results.
 - [AGENTS.md](AGENTS.md) — repository conventions and build/test commands for
   future contributors or coding agents.
@@ -337,5 +449,8 @@ See [docs/e2e.md](docs/e2e.md) for a real-torrent walkthrough and failure drills
   Releases without a year require an explicit resolve.
 - SQLite is a single-host store; run only one importer instance per database.
 - The DNS rebinding residual risk described above applies to HTTP torrent URLs.
-- Jellyfin is intentionally external; the importer only writes a
-  Jellyfin-compatible folder structure.
+- Jellyfin remains optional: either an external server or the `jellyfin`
+  Compose profile. The importer only writes a Jellyfin-compatible folder
+  structure; it never manages Jellyfin metadata.
+- The web dashboard enforces no authentication of its own; keep it on loopback
+  or behind a trusted reverse proxy until central auth exists.

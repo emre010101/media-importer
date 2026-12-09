@@ -20,7 +20,8 @@ public record AppProperties(
         @NotNull @Valid Download download,
         @NotNull @Valid Imports imports,
         @NotNull @Valid Source source,
-        @NotNull @Valid Scheduler scheduler
+        @NotNull @Valid Scheduler scheduler,
+        @NotNull @Valid Jellyfin jellyfin
 ) {
 
     public record Media(
@@ -73,6 +74,20 @@ public record AppProperties(
 
     public record Scheduler(
             boolean enabled
+    ) {
+    }
+
+    public record Jellyfin(
+            boolean integrationEnabled,
+            @NotBlank String baseUrl,
+            @NotBlank String publicUrl,
+            String apiKey,
+            boolean autoScan,
+            @Positive int connectTimeoutSeconds,
+            @Positive int readTimeoutSeconds,
+            @NotNull Duration scanDebounce,
+            @NotNull Duration scanCheckInterval,
+            @Positive long maxPosterBytes
     ) {
     }
 }

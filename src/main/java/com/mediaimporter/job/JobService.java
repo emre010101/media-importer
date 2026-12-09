@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -58,16 +59,25 @@ public class JobService {
 
     @Transactional
     public Job create(String rawSource, String title, Integer year) {
+        return queue(rawSource, title, year, null, "job created");
+    }
+
+    @Transactional
+    public Job queueAgain(Job previous) {
+        if (previous.status() != JobStatus.COMPLETED || previous.movieDeletedAt() == null) {
+            throw ApiException.conflict("Delete the imported movie before downloading it again");
+        }
+        // A URL may now serve a different torrent. Only reuse the index for a magnet.
+        Integer selection = previous.sourceType() == SourceType.MAGNET ? previous.selectedFileIndex() : null;
+        String title = previous.resolvedTitle() != null ? previous.resolvedTitle() : previous.titleHint();
+        return queue(previous.source(), title, previous.resolvedYear(), selection,
+                "re-download of job " + previous.id());
+    }
+
+    private Job queue(String rawSource, String title, Integer year, Integer selection, String event) {
         SourceInfo source = sourceValidator.validate(rawSource);
         String normalisedTitle = normaliseTitle(title);
         validateYear(year);
-
-        if (source.torrentHash() != null) {
-            jobs.findActiveByTorrentHash(source.torrentHash()).ifPresent(existing -> {
-                throw ApiException.conflict(
-                        "This torrent is already tracked by job " + existing.id());
-            });
-        }
 
         Instant now = clock.instant();
         Job job = new Job(
@@ -96,22 +106,25 @@ public class JobService {
                 null,
                 null,
                 null,
-                null,
+                selection,
                 0,
                 now,
                 now,
                 now,
                 null,
+                null,
                 0);
         try {
-            jobs.insert(job);
+            if (!jobs.insert(job)) {
+                throw ApiException.conflict("This torrent is already tracked by another job");
+            }
         } catch (DataAccessException e) {
             if (!isUniqueConstraint(e)) {
                 throw e;
             }
             throw ApiException.conflict("This torrent is already tracked by another job");
         }
-        events.append(job.id(), null, JobStatus.QUEUED, "job created", now);
+        events.append(job.id(), null, JobStatus.QUEUED, event, now);
         return job;
     }
 
@@ -120,9 +133,10 @@ public class JobService {
                 .orElseThrow(() -> ApiException.notFound("Job not found: " + id));
     }
 
-    public PageResponse<Job> list(JobStatus status, String query, int page, int size) {
-        long total = jobs.count(status, query);
-        List<Job> content = jobs.findPage(status, query, size, page * size);
+    @Transactional(readOnly = true)
+    public PageResponse<Job> list(List<JobStatus> statuses, String query, Boolean movieDeleted, int page, int size) {
+        long total = jobs.count(statuses, query, movieDeleted);
+        List<Job> content = jobs.findPage(statuses, query, movieDeleted, size, (long) page * size);
         return PageResponse.of(content, page, size, total);
     }
 
@@ -159,10 +173,12 @@ public class JobService {
         if (job.status() != JobStatus.PAUSED) {
             throw ApiException.conflict("Only paused jobs can be resumed; job is " + job.status());
         }
-        if (job.torrentHash() != null) {
+        if (job.torrentHash() != null && job.downloadDir() != null) {
             try {
-                transmission.start(job.torrentHash());
-                return transition(job, JobStatus.DOWNLOADING, "resumed by user");
+                if (!transmission.getTorrents(List.of(job.torrentHash())).isEmpty()) {
+                    transmission.start(job.torrentHash());
+                    return transition(job, JobStatus.DOWNLOADING, "resumed by user");
+                }
             } catch (TransmissionException e) {
                 log.warn("Could not restart torrent for job {}; it will be resubmitted", id);
             }
@@ -287,6 +303,20 @@ public class JobService {
         return saved;
     }
 
+    @Transactional
+    public Job markMovieDeleted(Job job) {
+        if (job.status() != JobStatus.COMPLETED) {
+            throw ApiException.conflict("Only a completed job has an imported movie to delete");
+        }
+        if (job.movieDeletedAt() != null) {
+            return job;
+        }
+        Instant now = clock.instant();
+        Job saved = persist(job.withMovieDeleted(now));
+        events.append(job.id(), job.status(), job.status(), "imported movie deleted", now);
+        return saved;
+    }
+
     private Job persist(Job job) {
         Job next = job.withVersion(job.version() + 1);
         if (!jobs.update(next, job.version())) {
@@ -303,7 +333,8 @@ public class JobService {
      */
     private static boolean isUniqueConstraint(DataAccessException e) {
         for (Throwable cause = e; cause != null; cause = cause.getCause()) {
-            if (cause instanceof java.sql.SQLException sql && sql.getErrorCode() == 19) {
+            if (cause instanceof org.sqlite.SQLiteException sqlite
+                    && sqlite.getResultCode() == org.sqlite.SQLiteErrorCode.SQLITE_CONSTRAINT_UNIQUE) {
                 return true;
             }
         }
@@ -332,15 +363,17 @@ public class JobService {
         return properties;
     }
 
-    public JobStatus parseStatus(String value) {
+    public List<JobStatus> parseStatuses(String value) {
         if (value == null || value.isBlank()) {
-            return null;
+            return List.of();
         }
         try {
-            return JobStatus.valueOf(value.strip().toUpperCase(Locale.ROOT));
+            return Arrays.stream(value.split(",", -1))
+                    .map(status -> JobStatus.valueOf(status.strip().toUpperCase(Locale.ROOT)))
+                    .distinct()
+                    .toList();
         } catch (IllegalArgumentException e) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_STATUS",
-                    "Unknown job status: " + value);
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_STATUS", "Unknown job status");
         }
     }
 }

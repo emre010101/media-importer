@@ -115,6 +115,9 @@ class TorrentFetcherTest {
                         true, 1, 5, 0, Duration.ofSeconds(5), Duration.ofSeconds(2)),
                 new AppProperties.Source(
                         maxBytes, Duration.ofSeconds(5), maxRedirects, allowHttp, allowPrivate),
-                new AppProperties.Scheduler(false)));
+                new AppProperties.Scheduler(false),
+                new AppProperties.Jellyfin(
+                        false, "http://127.0.0.1:8096", "http://127.0.0.1:8096", "", true,
+                        5, 10, Duration.ofSeconds(30), Duration.ofSeconds(5), 5_242_880)));
     }
 }

@@ -105,7 +105,7 @@ class FileImporterTest {
                 "d".repeat(40), "Movie.2020.1080p", JobStatus.IMPORTING,
                 1, 0, 0, 2048 + 64, 2048 + 64,
                 completed.toString(), movies.resolve("Movie (2020)/Movie (2020).mkv").toString(), null,
-                null, null, null, 0, 0, null, now, now, null, 0);
+                null, null, null, 0, 0, null, now, now, null, null, 0);
     }
 
     private MediaPlan plan() {
@@ -135,6 +135,9 @@ class FileImporterTest {
                         true, 1, 5, 0, Duration.ofSeconds(5), Duration.ofSeconds(1)),
                 new AppProperties.Source(
                         10_485_760, Duration.ofSeconds(5), 3, true, false),
-                new AppProperties.Scheduler(true));
+                new AppProperties.Scheduler(true),
+                new AppProperties.Jellyfin(
+                        false, "http://127.0.0.1:8096", "http://127.0.0.1:8096", "", true,
+                        5, 10, Duration.ofSeconds(30), Duration.ofSeconds(5), 5_242_880));
     }
 }

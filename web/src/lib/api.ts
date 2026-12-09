@@ -1,0 +1,257 @@
+export type JobStatus =
+  | 'QUEUED'
+  | 'SUBMITTING'
+  | 'DOWNLOADING'
+  | 'VERIFYING'
+  | 'READY_TO_IMPORT'
+  | 'IMPORTING'
+  | 'NEEDS_REVIEW'
+  | 'COMPLETED'
+  | 'PAUSED'
+  | 'FAILED'
+  | 'CANCELLED';
+
+export interface Job {
+  id: string;
+  status: JobStatus;
+  sourceType: string;
+  source: string;
+  title: string | null;
+  year: number | null;
+  torrentHash: string | null;
+  torrentName: string | null;
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  downloadRate: number;
+  etaSeconds: number;
+  failureCode: string | null;
+  failureMessage: string | null;
+  reviewReason: string | null;
+  selectedFileIndex: number | null;
+  libraryPath: string | null;
+  retryCount: number;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  movieDeletedAt: string | null;
+  nextAttemptAt: string | null;
+  allowedTransitions: JobStatus[];
+}
+
+export interface PageResponse<T> {
+  content: T[];
+  page: number;
+  size: number;
+  totalElements: number;
+  totalPages: number;
+}
+
+export interface SystemStatus {
+  timestamp: string;
+  application: string;
+  version: string;
+  apiVersion: string;
+  status: 'UP' | 'DEGRADED' | string;
+  transmission: {
+    connected: boolean;
+    message: string | null;
+    version: string | null;
+    rpcVersion: string | null;
+    downloadDir: string | null;
+    incompleteDir: string | null;
+  };
+  storage: {
+    completedDir: string;
+    incompleteDir: string;
+    moviesDir: string;
+    moviesUsableBytes: number;
+    sameFileStore: boolean;
+  };
+  jobs: {
+    total: number;
+    byStatus: Record<string, number>;
+  };
+  autoImportEnabled: boolean;
+  pollIntervalSeconds: number;
+}
+
+export interface JellyfinStatus {
+  integrationEnabled: boolean;
+  configured: boolean;
+  reachable: boolean;
+  serverName: string | null;
+  version: string | null;
+  publicUrl: string;
+  scanState: 'DISABLED' | 'IDLE' | 'REQUESTED' | 'SUCCEEDED' | 'FAILED' | string;
+  lastScanRequestedAt: string | null;
+  lastScanCompletedAt: string | null;
+  message: string | null;
+  indexingVerification: string;
+}
+
+export interface JellyfinItem {
+  id: string;
+  name: string;
+  year: number | null;
+  posterUrl: string;
+}
+
+export interface ScanResponse {
+  accepted: boolean;
+  scanState: string;
+  lastScanRequestedAt: string | null;
+  lastScanCompletedAt: string | null;
+  message: string | null;
+}
+
+export interface CreateJobInput {
+  source: string;
+  title?: string;
+  year?: number;
+}
+
+export interface ResolveJobInput {
+  title?: string;
+  year?: number;
+  fileIndex?: number;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...init?.headers,
+      },
+    });
+  } catch (failure) {
+    if (init?.signal?.aborted) throw failure;
+    throw new ApiError(0, 'NETWORK_ERROR', 'Could not reach the media importer API.');
+  }
+
+  if (!response.ok) {
+    let code = 'HTTP_' + response.status;
+    let message = `Request failed with HTTP ${response.status}.`;
+    try {
+      const body = (await response.json()) as { code?: string; message?: string };
+      if (typeof body.code === 'string') {
+        code = body.code;
+      }
+      if (typeof body.message === 'string' && body.message.length > 0) {
+        message = body.message;
+      }
+    } catch {
+      // Keep the generic message when the body is not JSON.
+    }
+    throw new ApiError(response.status, code, message);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+  return (await response.json()) as T;
+}
+
+export const api = {
+  listJobs(
+    params: { page?: number; size?: number; status?: string; q?: string; movieDeleted?: boolean } = {},
+    signal?: AbortSignal,
+  ) {
+    const query = new URLSearchParams();
+    query.set('page', String(params.page ?? 0));
+    query.set('size', String(params.size ?? 20));
+    if (params.status) {
+      query.set('status', params.status);
+    }
+    if (params.q) {
+      query.set('q', params.q);
+    }
+    if (params.movieDeleted !== undefined) {
+      query.set('movieDeleted', String(params.movieDeleted));
+    }
+    return request<PageResponse<Job>>(`/api/v1/jobs?${query.toString()}`, { signal });
+  },
+
+  createJob(input: CreateJobInput) {
+    return request<Job>('/api/v1/jobs', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  getJob(id: string, signal?: AbortSignal) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}`, { signal });
+  },
+
+  deleteMovie(id: string) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/movie`, { method: 'DELETE' });
+  },
+
+  redownload(id: string) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/redownload`, { method: 'POST' });
+  },
+
+  pauseJob(id: string) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/pause`, { method: 'POST' });
+  },
+
+  resumeJob(id: string) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/resume`, { method: 'POST' });
+  },
+
+  retryJob(id: string) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+  },
+
+  cancelJob(id: string, deleteFiles = false) {
+    const query = deleteFiles ? '?deleteFiles=true' : '';
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/cancel${query}`, { method: 'POST' });
+  },
+
+  importJob(id: string) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/import`, { method: 'POST' });
+  },
+
+  resolveJob(id: string, input: ResolveJobInput) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  status() {
+    return request<SystemStatus>('/api/v1/status');
+  },
+
+  jellyfinStatus() {
+    return request<JellyfinStatus>('/api/v1/jellyfin/status');
+  },
+
+  jellyfinLibrary(q?: string, limit = 24) {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (q) {
+      query.set('q', q);
+    }
+    return request<JellyfinItem[]>(`/api/v1/jellyfin/library?${query.toString()}`);
+  },
+
+  jellyfinScan() {
+    return request<ScanResponse>('/api/v1/jellyfin/scan', { method: 'POST' });
+  },
+};

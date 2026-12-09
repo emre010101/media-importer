@@ -2,7 +2,7 @@
 set -euo pipefail
 
 BASE_URL="${CLI_API_BASE_URL:-http://127.0.0.1:8080}"
-API="${BASE_URL}/api/v1"
+API="${BASE_URL%/}/api/v1"
 
 usage() {
   cat <<'EOF'
@@ -10,7 +10,7 @@ media-importer CLI
 
 Usage:
   media-importer add <magnet-or-http-url> [--title TITLE] [--year YEAR]
-  media-importer list [--status STATUS] [--query TEXT] [--page N] [--size N]
+  media-importer list [--status STATUS] [--movie-deleted true|false] [--query TEXT] [--page N] [--size N]
   media-importer status <id>
   media-importer watch <id> [--interval SECONDS]
   media-importer pause <id>
@@ -20,6 +20,8 @@ Usage:
   media-importer files <id>
   media-importer resolve <id> [--title TITLE] [--year YEAR] [--file-index N]
   media-importer import <id>
+  media-importer delete-movie <id> --yes
+  media-importer redownload <id>
   media-importer health
   media-importer help
 
@@ -40,13 +42,24 @@ json_escape() {
   sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r//g' | tr '\n' ' '
 }
 
+url_encode() {
+  local LC_ALL=C value="$1" character index
+  for ((index = 0; index < ${#value}; index++)); do
+    character="${value:index:1}"
+    case "$character" in
+      [a-zA-Z0-9.~_-]) printf '%s' "$character" ;;
+      *) printf '%%%02X' "'$character" ;;
+    esac
+  done
+}
+
 api_call() {
   local method="$1"
   local path="$2"
   local body="${3:-}"
   local tmp status
   tmp="$(mktemp)"
-  local args=(-sS -X "$method" "${API}${path}" -H 'Accept: application/json' -o "$tmp" -w '%{http_code}')
+  local args=(--globoff -sS -X "$method" "${API}${path}" -H 'Accept: application/json' -o "$tmp" -w '%{http_code}')
   if [[ -n "$body" ]]; then
     args+=(-H 'Content-Type: application/json' --data "$body")
   fi
@@ -105,11 +118,16 @@ case "$cmd" in
       case "$1" in
         --status)
           status_arg="${2:-}"
-          [[ "$status_arg" =~ ^[A-Za-z_]+$ ]] || die "invalid status: ${status_arg}"
+          [[ "$status_arg" =~ ^[A-Za-z_]+(,[A-Za-z_]+)*$ ]] || die "invalid status: ${status_arg}"
           filters+="&status=${status_arg}"
           shift 2
           ;;
-        --query) filters+="&q=$(printf '%s' "${2:-}" | sed 's/ /%20/g')"; shift 2 ;;
+        --movie-deleted)
+          [[ "${2:-}" == true || "${2:-}" == false ]] || die "--movie-deleted requires true or false"
+          filters+="&movieDeleted=$2"
+          shift 2
+          ;;
+        --query) [[ $# -ge 2 ]] || die "--query requires text"; filters+="&q=$(url_encode "$2")"; shift 2 ;;
         --page)
           page="${2:-0}"
           [[ "$page" =~ ^[0-9]+$ ]] || die "page must be a number"
@@ -139,6 +157,16 @@ case "$cmd" in
   pause|resume|retry|import)
     [[ $# -ge 1 ]] || die "${cmd} requires a job id"
     api_call POST "/jobs/$1/${cmd}"
+    ;;
+
+  delete-movie)
+    [[ $# -eq 2 && "${2:-}" == --yes ]] || die "use delete-movie <id> --yes to permanently delete the imported files"
+    api_call DELETE "/jobs/$(url_encode "$1")/movie"
+    ;;
+
+  redownload)
+    [[ $# -eq 1 ]] || die "redownload requires one job id"
+    api_call POST "/jobs/$(url_encode "$1")/redownload"
     ;;
 
   cancel)

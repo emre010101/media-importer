@@ -63,6 +63,7 @@ class DownloadCoordinatorTest {
                 createdAt,
                 createdAt,
                 null,
+                null,
                 0);
     }
 }

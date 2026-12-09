@@ -9,10 +9,13 @@ the automated suite; it depends on external trackers and peers.
 | Layer | What it proves | Command |
 | --- | --- | --- |
 | Unit tests | State machine, naming, path safety, redaction, SSRF guard, magnet parsing. | `mvn test` |
-| WireMock tests | Transmission JSON-RPC session/409 negotiation, auth, add/get/remove, torrent fetching and redirects. | `mvn test` |
+| WireMock tests | Transmission JSON-RPC session/409 negotiation, auth, add/get/remove, torrent fetching and redirects; Jellyfin system info, scan, search, poster limits and auth error handling. | `mvn test` |
 | Repository tests | Flyway schema, SQLite persistence, optimistic version checks, pagination. | `mvn test` |
 | Context test | Full Spring context, real datasource, media directory initialization. | `mvn test` |
-| Compose smoke test | Both containers start, health checks pass, app reaches Transmission. | `docker compose up -d --build` |
+| Frontend tests | Job actions, add-job validation, Jellyfin UI states, formatting. | `cd web && npm run test` |
+| Frontend build | `astro check` + static output. | `cd web && npm run build` |
+| Browser smoke test | Dashboard navigation and mocked job creation. | `cd web && npm run test:e2e` |
+| Compose smoke test | Core containers start, health checks pass, app reaches Transmission. | `docker compose up -d --build` |
 | API lifecycle | Create → download state → pause → resume → cancel. | `curl` / CLI |
 | Offline import drill | Deterministic READY job imports files, names them, removes sources. | SQL fixture + API |
 | Review drill | Ambiguous job becomes `NEEDS_REVIEW`, resolve, import. | API |
@@ -53,10 +56,11 @@ docker run --rm -v "$PWD:/workspace" -w /workspace \
 
 ### 3.2 Expected result
 
-The recorded run produced:
+The movie-library update ran `mvn -B -ntp verify` in the Java 25 container and
+produced the following result.
 
 ```text
-Tests run: 59, Failures: 0, Errors: 0, Skipped: 0
+Tests run: 87, Failures: 0, Errors: 0, Skipped: 0
 BUILD SUCCESS
 ```
 
@@ -64,7 +68,7 @@ Test classes:
 
 | Class | Focus |
 | --- | --- |
-| `ApplicationContextTest` | Real context, Flyway, SQLite, media dirs. |
+| `ApplicationContextTest` | Real context, Flyway, SQLite, media dirs, import ownership recovery, movie deletion and source retention. |
 | `JobStateMachineTest` | Legal/illegal transitions, including no `READY_TO_IMPORT → PAUSED`. |
 | `JobRepositoryTest` | Insert/find/update, optimistic version conflict, paging, active-only torrent hash uniqueness (terminal jobs do not reserve a hash). |
 | `MediaNamingTest` | Title/year heuristics, release tags, subtitle suffix preservation, unsafe names. |
@@ -78,6 +82,9 @@ Test classes:
 | `TorrentInfoTest` | Completion detection: finished flag, 100%-without-flag regression, remaining bytes, missing metadata. |
 | `DownloadCoordinatorTest` | Magnet metadata timeout windows. |
 | `FileImporterTest` | Staging, copy, SHA-256 verify, conflict handling, source cleanup. |
+| `JellyfinRestClientTest` | WireMock Jellyfin: system info, scan, search, poster cap and content-type hardening, error mapping. |
+| `JellyfinScanCoordinatorTest` | Debounce/coalescing, disabled mode, failure state. |
+| `JellyfinIntegrationServiceTest` | Disabled/unconfigured status, safe library projection, invalid item IDs. |
 
 ### 3.3 Package and image
 
@@ -464,6 +471,12 @@ body from the API (for example `404 NOT_FOUND` for a missing job).
 Recorded checks: health, list/filter/pagination, status, files, add with
 title/year, cancel, and error handling all worked for both clients.
 
+For the movie lifecycle drill, use a completed job in a disposable media
+library. Follow the [delete and re-download commands](../README.md#delete-an-imported-movie-and-download-it-again)
+in either CLI. Confirm that the video and imported subtitles disappear, the
+same job ID appears with `movieDeletedAt`, and re-download returns a different
+queued job ID. Repeat deletion with the original ID to check idempotence.
+
 ## 9. Real torrent walkthrough
 
 Use **legal content only** (for example a public-domain film or a Creative
@@ -521,7 +534,8 @@ relying on the deployment.
 | Library conflict | Pre-create the target folder with a file | `NEEDS_REVIEW`; existing data untouched. |
 | Not enough space | Set `MIN_FREE_DISK_BYTES` absurdly high, retry | `NEEDS_REVIEW` ("not enough free space"); reset the value. |
 | Crash during import | Kill `media-importer` while copying | Restart; staging is cleaned/reused; no partial library files; job resumes or adopts. |
-| Crash after publish | Kill after the folder appears, before DB commit | Restart; `adoptExisting` marks `COMPLETED` if size matches. |
+| Crash after publish | Kill after the folder appears, before DB commit | Restart. The ownership marker and matching video size allow import completion. |
+| Interrupted movie deletion | On a disposable test library, interrupt the app after the move into `.media-importer-trash` | Repeat the same delete command. The importer resumes cleanup from staging and retains the torrent source. |
 | Cancel with delete | `cancel --delete-files` | Torrent removed, known files below download roots deleted, roots preserved. |
 | Traversal / symlink | Covered by unit tests; do not create malicious fixtures on production | Rejected; `NEEDS_REVIEW`/error. |
 
@@ -540,11 +554,28 @@ stale staging directory is removed.
 
 ## 11. Results recorded in this workspace
 
-Actually executed:
+The movie-library update passed the 87-test backend suite and package build,
+17 frontend unit tests, and 2 Chromium tests with mocked APIs. The Java
+integration tests exercised real HTTP and temporary media folders. Both CLI
+clients passed mocked request and confirmation checks. Compose validation passed
+for the default stack and both optional profiles.
 
-- `mvn test` in the Maven/Temurin 25 image: **59 tests, 0 failures, 0 errors**.
+Earlier deployment drills recorded the following results.
+
+- `mvn test` in the Maven/Temurin 25 image: **81 tests, 0 failures, 0 errors**
+  (59 core tests plus 22 Jellyfin tests: WireMock client, scan coordinator, and
+  integration service).
 - `mvn -DskipTests package`: success.
-- Multi-stage Docker image build: success.
+- `cd web && npm run test` in `node:22-alpine`: **17 tests, 0 failures**
+  (formatting, add-job form, job card actions, Jellyfin library panel).
+- `cd web && npm run build`: success (`astro check` + static build).
+- `cd web && npm run test:e2e` in `mcr.microsoft.com/playwright:v1.65.2-noble`:
+  **1 Playwright test, 0 failures** (build + mocked API navigation/add flow).
+- Multi-stage Docker backend and web images: both built successfully.
+- `docker compose --profile web up -d`: importer and web containers healthy;
+  `http://127.0.0.1:3000/healthz` returned `ok`; the Nginx `/api` proxy
+  returned `/api/v1/status` `UP` (Transmission connected) and
+  `/api/v1/jellyfin/status` `DISABLED` with `indexingVerification: unknown`.
 - `docker compose up -d --build` on Docker Desktop AMD64: both containers
   healthy; `/api/v1/status` reported `UP`, Transmission `4.1.4`, RPC `6.0.1`,
   and the configured completed/incomplete directories.
@@ -572,6 +603,9 @@ Not executed:
 - Running an ARM64 image on ARM64 hardware. Cross-building was attempted, but
   this Docker Desktop host cannot execute ARM64 `RUN` steps (`exec format
   error`), so it is not evidence that the ARM64 runtime works.
+- A live Jellyfin 10.11 instance and the `jellyfin` Compose profile (client
+  behavior is covered by WireMock; the profile config was validated but the
+  container was not started).
 - Playback recognition inside a live Jellyfin instance.
 - Long-duration soak testing or multi-day downloads.
 

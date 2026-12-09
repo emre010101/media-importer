@@ -111,6 +111,9 @@ public final class PathSafety {
 
     private static void rejectSymlinkAncestors(Path base, Path resolved) {
         Path current = base;
+        if (Files.isSymbolicLink(base)) {
+            throw new IllegalArgumentException("The configured root must not be a symbolic link");
+        }
         for (Path segment : base.relativize(resolved)) {
             current = current.resolve(segment);
             if (Files.exists(current, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(current)) {

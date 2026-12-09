@@ -30,6 +30,7 @@ public record JobResponse(
         Instant createdAt,
         Instant updatedAt,
         Instant completedAt,
+        Instant movieDeletedAt,
         Instant nextAttemptAt,
         List<JobStatus> allowedTransitions
 ) {
@@ -59,6 +60,7 @@ public record JobResponse(
                 job.createdAt(),
                 job.updatedAt(),
                 job.completedAt(),
+                job.movieDeletedAt(),
                 job.nextAttemptAt(),
                 JobStateMachine.allowedTargets(job.status()).stream()
                         .sorted()

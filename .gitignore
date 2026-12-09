@@ -22,3 +22,11 @@ Thumbs.db
 # Test output
 surefire-reports/
 failsafe-reports/
+
+# Web dashboard
+web/node_modules/
+web/dist/
+web/.astro/
+web/test-results/
+web/playwright-report/
+web/playwright/.cache/

@@ -14,7 +14,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.DirectoryStream;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -62,8 +61,7 @@ public class FileImporter {
         }
 
         Path targetDirectory = PathSafety.resolveWithin(movies, plan.directoryName());
-        String videoName = plan.fileNameBase() + "." + plan.videoExtension();
-        Path targetVideo = safeTarget(targetDirectory, videoName);
+        Path targetVideo = safeTarget(targetDirectory, plan.videoName());
         List<PlannedCopy> copies = new ArrayList<>();
         copies.add(new PlannedCopy(selected, targetVideo));
 
@@ -73,29 +71,37 @@ public class FileImporter {
                     .findFirst()
                     .orElseThrow(() -> new ImportConflictException(
                             "Subtitle file index " + subtitle.fileIndex() + " is no longer known"));
-            String name = plan.fileNameBase() + subtitle.suffix() + "." + subtitle.extension();
-            copies.add(new PlannedCopy(source, safeTarget(targetDirectory, name)));
+            Path target = safeTarget(targetDirectory, plan.subtitleName(subtitle));
+            if (copies.stream().anyMatch(copy -> copy.target().toString().equalsIgnoreCase(target.toString()))) {
+                throw new ImportConflictException("Multiple torrent files map to the same library file");
+            }
+            copies.add(new PlannedCopy(source, target));
         }
 
-        checkTarget(targetDirectory, copies);
+        checkTarget(targetDirectory);
         long required = copies.stream().mapToLong(copy -> copy.source().size()).sum();
         checkFreeSpace(movies, required);
 
-        Path incoming = movies.resolve(INCOMING);
+        Path incoming = PathSafety.resolveWithin(movies, INCOMING);
         Files.createDirectories(incoming);
         if (Files.isSymbolicLink(incoming)) {
             throw new ImportConflictException("Import staging directory is a symbolic link");
         }
-        Path stagingRoot = incoming.resolve(job.id());
+        Path stagingRoot = PathSafety.resolveWithin(incoming, job.id());
         deleteQuietly(stagingRoot);
-        Path stagingDirectory = stagingRoot.resolve(plan.directoryName());
-        Files.createDirectories(stagingDirectory);
+        Path stagingDirectory = PathSafety.resolveWithin(stagingRoot, plan.directoryName());
+        Files.createDirectory(stagingRoot);
 
         try {
+            Files.createDirectory(stagingDirectory);
             for (PlannedCopy copy : copies) {
                 copyVerified(completed, copy, stagingDirectory);
             }
-            publish(stagingDirectory, targetDirectory, stagingRoot);
+            Path owner = stagingDirectory.resolve(LibraryOwnership.MARKER);
+            Files.writeString(owner, job.id());
+            forceToDisk(owner);
+            checkTarget(targetDirectory);
+            Files.move(stagingDirectory, targetDirectory, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException | RuntimeException e) {
             deleteQuietly(stagingRoot);
             throw e;
@@ -154,54 +160,19 @@ public class FileImporter {
         }
     }
 
-    private void checkTarget(Path targetDirectory, List<PlannedCopy> copies) throws IOException {
-        if (Files.exists(targetDirectory, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.isSymbolicLink(targetDirectory)) {
-                throw new ImportConflictException("Library destination is a symbolic link");
-            }
-            if (!Files.isDirectory(targetDirectory, LinkOption.NOFOLLOW_LINKS)) {
-                throw new ImportConflictException("Library destination already exists as a file");
-            }
-            try (DirectoryStream<Path> entries = Files.newDirectoryStream(targetDirectory)) {
-                if (entries.iterator().hasNext()) {
-                    throw new ImportConflictException(
-                            "Library destination already exists and is not empty: "
-                                    + targetDirectory.getFileName());
-                }
-            }
-        }
-        for (PlannedCopy copy : copies) {
-            if (Files.exists(copy.target(), LinkOption.NOFOLLOW_LINKS)) {
-                throw new ImportConflictException("Library file already exists: " + copy.target().getFileName());
-            }
+    private void checkTarget(Path targetDirectory) {
+        if (!Files.notExists(targetDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            throw new ImportConflictException("Library destination already exists or cannot be inspected");
         }
     }
 
     private void checkFreeSpace(Path movies, long required) throws IOException {
         long minimum = properties.imports().minimumFreeDiskBytes();
         long usable = Files.getFileStore(movies).getUsableSpace();
-        if (usable < required + minimum) {
+        if (usable < minimum || usable - minimum < required) {
             throw new ImportConflictException(
                     "Not enough free space in the movie library for a safe copy-and-verify import");
         }
-    }
-
-    private void publish(Path stagingDirectory, Path targetDirectory, Path stagingRoot) throws IOException {
-        if (Files.exists(targetDirectory, LinkOption.NOFOLLOW_LINKS)) {
-            try (DirectoryStream<Path> entries = Files.newDirectoryStream(targetDirectory)) {
-                if (entries.iterator().hasNext()) {
-                    throw new ImportConflictException("Library destination was created concurrently");
-                }
-            }
-            Files.delete(targetDirectory);
-        }
-        try {
-            atomicMove(stagingDirectory, targetDirectory);
-        } catch (IOException e) {
-            deleteQuietly(stagingDirectory);
-            throw e;
-        }
-        deleteQuietly(stagingRoot);
     }
 
     private static Path resolveSource(Path completed, String relative) {

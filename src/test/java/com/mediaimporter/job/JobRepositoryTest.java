@@ -67,15 +67,15 @@ class JobRepositoryTest {
                 "magnet:?xt=urn:btih:" + "b".repeat(40), "Second Movie", null, null,
                 "b".repeat(40), "Second.Movie.2021", JobStatus.DOWNLOADING, 0, 0, 0, 0, 0,
                 null, null, null, null, null, null, null, 0, null,
-                Instant.now(), Instant.now(), null, 0);
+                Instant.now(), Instant.now(), null, null, 0);
         jobs.insert(second);
 
         assertEquals(1, jobs.findByStatuses(List.of(JobStatus.QUEUED), 10).size());
         assertEquals(1, jobs.findByStatuses(List.of(JobStatus.DOWNLOADING), 10).size());
-        assertEquals(2, jobs.count(null, null));
-        assertEquals(1, jobs.count(JobStatus.DOWNLOADING, null));
-        assertEquals(1, jobs.count(null, "second"));
-        assertEquals(1, jobs.findPage(null, null, 1, 0).size());
+        assertEquals(2, jobs.count(List.of(), null, null));
+        assertEquals(1, jobs.count(List.of(JobStatus.DOWNLOADING), null, null));
+        assertEquals(1, jobs.count(List.of(), "second", null));
+        assertEquals(1, jobs.findPage(List.of(), null, null, 1, 0).size());
         assertEquals(1, jobs.findByTorrentHash("b".repeat(40)).stream().count());
         assertTrue(jobs.existsByTorrentHash("b".repeat(40)));
     }
@@ -138,6 +138,6 @@ class JobRepositoryTest {
                 status,
                 0, 0, 0, 0, 0,
                 null, null, null, null, null, null, null, 0, now,
-                now, now, null, 0);
+                now, now, null, null, 0);
     }
 }

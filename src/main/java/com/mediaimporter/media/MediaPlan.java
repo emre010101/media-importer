@@ -24,6 +24,14 @@ public record MediaPlan(
         subtitles = List.copyOf(subtitles);
     }
 
+    public String videoName() {
+        return fileNameBase + "." + videoExtension;
+    }
+
+    public String subtitleName(SubtitleTarget subtitle) {
+        return fileNameBase + subtitle.suffix() + "." + subtitle.extension();
+    }
+
     public record SubtitleTarget(
             int fileIndex,
             String suffix,

@@ -250,6 +250,9 @@ class TransmissionRpcClientTest {
                         true, 1, 5, 0, Duration.ofSeconds(5), Duration.ofSeconds(2)),
                 new AppProperties.Source(
                         10_485_760, Duration.ofSeconds(10), 3, true, false),
-                new AppProperties.Scheduler(true));
+                new AppProperties.Scheduler(true),
+                new AppProperties.Jellyfin(
+                        false, "http://127.0.0.1:8096", "http://127.0.0.1:8096", "", true,
+                        5, 10, Duration.ofSeconds(30), Duration.ofSeconds(5), 5_242_880));
     }
 }

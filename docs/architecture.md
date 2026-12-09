@@ -10,14 +10,15 @@ The system is deliberately small:
 - One Spring Boot application (`media-importer`) owns state, scheduling, RPC,
   verification, and file publication.
 - One Transmission service performs all downloading.
-- Jellyfin is external. The importer only writes a library that Jellyfin already
-  watches.
+- Jellyfin may be external or run via the optional Compose profile `jellyfin` (same host/media root, movies mounted read-only). The importer only writes a library that Jellyfin reads.
+- An optional `web` profile serves a static dashboard (Nginx) that proxies to the API.
 
 ```mermaid
 flowchart LR
     subgraph Host
         CLI["CLI<br/>Bash / PowerShell"]
-        JF["Jellyfin<br/>(external)"]
+        WEB["Web dashboard<br/>(optional, profile web)"]
+        JF["Jellyfin<br/>(external or profile jellyfin)"]
         subgraph Compose["Docker Compose network"]
             APP["media-importer<br/>Spring Boot 4.2 / Java 25"]
             TR["Transmission 4.1"]
@@ -25,28 +26,33 @@ flowchart LR
         DB[("SQLite<br/>jobs / events / files")]
         MEDIA[("Media root<br/>downloads + movies")]
     end
+    WEB -->|"/api/* proxy"| APP
     CLI -->|"HTTP /api/v1<br/>127.0.0.1 only"| APP
     APP <-->|"JSON-RPC 2.0"| TR
+    APP -->|"optional HTTP API"| JF
     APP --> DB
     APP -->|"staged copy +<br/>atomic rename"| MEDIA
     TR -->|"writes downloads"| MEDIA
     MEDIA -->|"library scan"| JF
 ```
 
-Compose publishes only `127.0.0.1:${APP_PORT}:8080`. Transmission RPC port
-`9091` is reachable only inside the Compose network. The peer port `51413`
-(TCP/UDP) is published for BitTorrent traffic.
+Compose publishes the API only on `127.0.0.1:${APP_PORT}`. Transmission RPC
+port `9091` is reachable only inside the Compose network; peer port `51413`
+(TCP/UDP) is published for BitTorrent traffic. The optional `web` and
+`jellyfin` profiles bind to `127.0.0.1` by default.
 
 ## 2. Media root contract
 
-Both containers see the same bind mount:
+The importer and Transmission containers share the same bind mount; the
+optional Jellyfin profile mounts `movies/` read-only:
 
 ```text
 /media/
 ├── downloads/incomplete/   # Transmission incomplete directory
 ├── downloads/completed/    # completed torrents; import source
 └── movies/                 # Jellyfin library; import destination
-    └── .media-importer-incoming/<jobId>/   # hidden staging
+    ├── .media-importer-incoming/<jobId>/   # hidden import staging
+    └── .media-importer-trash/<jobId>/      # interrupted deletion staging
 ```
 
 `MediaDirectoryInitializer` creates these directories at startup and verifies
@@ -61,7 +67,8 @@ design does not require the same filesystem because staging lives under
 
 | Package / class | Responsibility |
 | --- | --- |
-| `api.JobController` | Versioned REST endpoints for create, list, detail, events, files, pause, resume, retry, cancel, resolve, explicit import. |
+| `api.JobController` | Versioned job API, including movie deletion and re-download. |
+| `imports.MovieLibraryService` | Validates and stages movie deletion, commits it to job history, and requests a Jellyfin scan. |
 | `api.StatusController` | `GET /api/v1/status` system summary. |
 | `common.GlobalExceptionHandler` | Maps `ApiException`, validation, and unexpected errors to a stable JSON error body. |
 | `common.PathSafety` | Rejects absolute paths, `..`, empty/unsafe names; resolves paths inside a root; deletes empty parents without deleting roots. |
@@ -91,6 +98,11 @@ design does not require the same filesystem because staging lives under
 | `transmission.TransmissionRpcClient` | JSON-RPC 2.0 client with session-ID/409 negotiation, Basic auth, timeouts, duplicate handling, stop confirmation. |
 | `transmission.TransmissionSessionInitializer` | Optionally applies download/incomplete directories at startup. |
 | `system.SystemStatusService` | Reports app version, Transmission connection/session info, storage, job counts. |
+| `jellyfin.JellyfinClient` / `JellyfinRestClient` | Optional Jellyfin HTTP client with bounded timeouts, API-key header, scan/search/image calls. |
+| `jellyfin.JellyfinScanCoordinator` | Debounces/coalesces scan requests; never blocks the import pipeline. |
+| `jellyfin.JellyfinIntegrationService` | Safe status/library/poster projection for the API; hides raw admin payloads and the key. |
+| `api.JellyfinController` | `/api/v1/jellyfin/status`, `/scan`, `/library`, `/items/{id}/poster`. |
+| `web/` (separate image) | Static Astro + React dashboard served by Nginx; proxies same-origin `/api/*`. |
 
 ## 4. Job lifecycle
 
@@ -228,29 +240,31 @@ them to `IMPORTING`. When auto-import is disabled, the job stays
 
 For each `IMPORTING` job:
 
-1. **Adoption check.** If `target_path` already exists inside `movies/` as a
-   regular file and its size matches the selected file, the job is marked
-   `COMPLETED` without copying again. This recovers the crash window after the
-   atomic publish but before the database commit.
+1. **Recovery check.** When `target_path` exists inside `movies/`, recovery
+   verifies the folder's `.media-importer-owner` marker and the selected
+   video's recorded size. An owned, published movie resumes at cleanup and
+   completion. An occupied destination without a matching marker is a conflict.
 2. **Plan.** The planner re-derives the plan from persisted files plus
    `resolved_title` / `title_hint` / `resolved_year` / `selected_file_index`.
 3. **File import.** `FileImporter`:
    - verifies the selected file is wanted and is a supported video;
-   - rejects an existing non-empty target directory or an existing target file;
+   - rejects an existing target directory or file;
    - requires `required bytes + MIN_FREE_DISK_BYTES` free on the library
      filesystem;
    - removes any stale `movies/.media-importer-incoming/<jobId>`;
    - copies each video/subtitle to a `.part-<uuid>` file in staging, fsyncs it,
      checks size, and compares SHA-256 against the source;
    - atomically renames each verified part into its final staged name;
-   - atomically renames the complete movie directory into `movies/Title (Year)`;
+   - writes the job ID into `.media-importer-owner` and atomically renames the
+     complete movie directory into `movies/Title (Year)`;
    - deletes the copied source files (and empty parent directories, never the
      root) **only after** the publish succeeds. The coordinator then runs the
      opt-in cleaner over the remaining torrent paths (samples, NFOs, extra
      files), still constrained to the configured download roots.
-4. The job is marked `COMPLETED` with `library_path`, and the torrent is removed
-   from Transmission with `delete-local-data = false` (the importer already
-   removed the files it imported).
+4. The importer attempts to remove the torrent from Transmission with
+   `delete-local-data = false`, then marks the job `COMPLETED` with
+   `library_path`. Keeping the hash reserved through cleanup prevents a new
+   job for the same torrent from racing with the old job's cleanup.
 
 Conflicts (`ImportConflictException`) and planning failures become
 `NEEDS_REVIEW`. I/O failures become `FAILED` with `IMPORT_IO`; unexpected
@@ -261,12 +275,68 @@ failures become `FAILED` with `IMPORT_ERROR`.
 | Action | Behavior |
 | --- | --- |
 | Pause | Allowed from `QUEUED`, `SUBMITTING`, `DOWNLOADING`, `VERIFYING`; stops the torrent if a hash exists. Idempotent when already paused. |
-| Resume | `PAUSED` with a known hash is restarted in Transmission and goes to `DOWNLOADING`; if Transmission cannot be reached it returns to `QUEUED` for resubmission. |
+| Resume | Restarts an existing Transmission torrent and goes to `DOWNLOADING`. A paused job whose torrent is unavailable returns to `QUEUED` for submission. |
 | Retry | `FAILED` or `NEEDS_REVIEW` → `QUEUED`; clears failure/review and resets retry count. |
 | Cancel | Any non-terminal state except `COMPLETED`; removes the torrent but keeps data by default. `deleteFiles=true` additionally deletes known files below the download roots. |
 | Resolve | `NEEDS_REVIEW` only; accepts title, year, and/or file index, persists them, and moves to `READY_TO_IMPORT`. |
 
-## 5. Persistence
+### 4.6 Delete a movie and download it again
+
+The delete endpoint uses the job's recorded video path and plans the expected
+video and subtitle names from `job_files`. When the movie folder is present,
+deletion verifies its location, ownership marker when available, and member
+file names and sizes. Legacy imports without a marker use the stored plan and
+must have an unambiguous owner in SQLite. Unknown entries, symlinks, and
+modified file sizes cause a conflict. An already missing folder can be
+recorded as deleted.
+
+The importer atomically moves the validated folder to
+`movies/.media-importer-trash/<jobId>` and unlinks the identified files. It
+commits `movie_deleted_at` and a deletion event before removing the empty
+staging folder. A repeated request can finish a staged deletion without
+touching a movie subsequently published at the original path.
+
+The original job stays `COMPLETED`. Re-download requires a recorded deletion
+and creates a fresh `QUEUED` job using the retained source and title/year.
+For magnets, it also carries over the selected file index. An active job for
+the same magnet hash or exact torrent URL prevents a duplicate queue request.
+
+## 5. Optional integrations
+
+### 5.1 Jellyfin integration
+
+The importer never depends on Jellyfin. When `JELLYFIN_INTEGRATION_ENABLED=true`
+and an API key is present:
+
+- After a successful import (or crash-recovery adoption) `ImportCoordinator`
+  calls `JellyfinScanCoordinator.requestAutoScan()`.
+- The coordinator coalesces requests inside a debounce window and a scheduled
+  tick performs at most one `refreshLibrary()` call per window.
+- Failures are recorded as scan state and returned in `/api/v1/jellyfin/status`;
+  they never change the job status or fail the import.
+- `/api/v1/jellyfin/library` exposes only `id`, `name`, `year`, and a
+  backend-relative poster URL. `/api/v1/jellyfin/items/{id}/poster` validates
+  the item ID (32 hex characters), caps the response size, and forwards the
+  image with a hardened content type.
+- The API key is sent only by the backend (`X-Emby-Token`) and is never returned
+  to clients. `indexingVerification` is always `unknown`: a scan request is not
+  proof that a specific movie was indexed.
+
+The optional Compose `jellyfin` profile runs `jellyfin/jellyfin:10.11.6` with
+config/cache volumes and `movies` mounted read-only. It is loopback-bound by
+default and is not required when an external Jellyfin server already watches
+the library.
+
+### 5.2 Web dashboard
+
+The `web` profile builds a static Astro app with React islands and serves it
+through Nginx. Nginx proxies `/api/*` to `http://media-importer:8080` on the
+Compose network; the browser therefore sees only same-origin API calls. The
+dashboard has no server-side session, no credentials, and no direct access to
+Transmission or Jellyfin. It is a private admin UI and currently has no
+authentication of its own.
+
+## 6. Persistence
 
 SQLite is configured with WAL journaling, `busy_timeout=5000`,
 `foreign_keys=on`, and a small Hikari pool. The database is a **single-writer**
@@ -302,6 +372,7 @@ erDiagram
         text created_at
         text updated_at
         text completed_at
+        text movie_deleted_at
         integer version
     }
     JOB_EVENTS {
@@ -334,10 +405,12 @@ erDiagram
 - Flyway is invoked explicitly by `DatabaseMigrator`; `spring.flyway.enabled`
   is false to keep migration ordering deterministic.
 
-## 6. Concurrency and crash recovery
+## 7. Concurrency and crash recovery
 
-- Spring's scheduler uses four threads; download and import coordinators are
-  separate scheduled methods. Capacity is enforced by counting in-flight jobs.
+- Spring's scheduler uses four threads (`spring.task.scheduling.pool.size=4`);
+  download, import, and Jellyfin scan ticks are separate scheduled methods, so
+  a slow optional Jellyfin call cannot block the import/download pipeline.
+  Capacity is enforced by counting in-flight jobs.
 - State changes use optimistic locking, so two schedulers cannot both complete
   the same job silently.
 - `RecoveryService` runs at startup after migrations and before the schedulers:
@@ -346,13 +419,16 @@ erDiagram
 - A crash during staging leaves only `movies/.media-importer-incoming/<jobId>`,
   which is deleted before the next attempt. The library never sees partial
   files.
-- A crash after publish but before commit is detected by `adoptExisting`.
+- After a crash between publish and commit, `ImportCoordinator` resumes
+  completion of a folder with the matching ownership marker.
+- Repeat a movie deletion after an interruption to finish unlinking any
+  remaining files and commit the deletion event.
 - Import source files are only deleted after the published directory is in
   place, so a failed import can be retried without re-downloading.
 - Transmission is the source of truth for download progress. The importer
   re-polls by hash after restart rather than relying on in-memory state.
 
-## 7. Naming rules
+## 8. Naming rules
 
 Given one selected video, the output is:
 
@@ -377,7 +453,7 @@ movies/
 - Unsupported video/subtitle extensions are ignored. A title without a year is
   not guessed: the job goes to `NEEDS_REVIEW`.
 
-## 8. Security model
+## 9. Security model
 
 - **Network exposure.** The API binds to `127.0.0.1` by default and Compose
   publishes only the loopback port. There is no authentication; use an SSH
@@ -401,13 +477,19 @@ movies/
   directory.
 - **Secrets.** Passwords are never logged. Redaction covers magnet hashes and
   URL paths/query strings. API responses expose only `source_redacted` and the
-  torrent hash.
+  torrent hash. The Jellyfin API key stays in backend configuration and is sent
+  only to Jellyfin; it never appears in dashboard or CLI responses.
+- **Optional services.** Jellyfin and web containers are loopback-bound by
+  default. The dashboard is a static Nginx image with no server runtime and no
+  credentials; it proxies only `/api/*`. The Jellyfin poster endpoint validates
+  IDs and caps image bytes so the API cannot be used as an open image fetcher.
 - **Container hardening.** The importer runs non-root with a read-only root
   filesystem, `no-new-privileges`, dropped capabilities via Compose defaults,
   memory/CPU limits, and bounded JSON logs. `/tmp` is a dedicated `exec` tmpfs
-  because `sqlite-jdbc` extracts and loads a native library there.
+  because `sqlite-jdbc` extracts and loads a native library there. The web
+  container is also read-only with small tmpfs mounts for Nginx runtime files.
 
-## 9. Design decisions
+## 10. Design decisions
 
 | Decision | Rationale |
 | --- | --- |
@@ -420,14 +502,20 @@ movies/
 | Offline naming | No external metadata dependency or API keys; missing years require an explicit resolve. |
 | NEEDS_REVIEW instead of guessing | Ambiguity is surfaced to the user rather than silently producing a wrong library entry. |
 | No public Transmission RPC | Reduces attack surface; all operations go through the importer. |
+| Jellyfin optional, backend-proxied | Imports must never depend on Jellyfin; keeping the API key and raw responses backend-side prevents credential leakage and unbounded client calls. |
+| Static dashboard behind Nginx | No Node.js in production, tiny image, same-origin API calls, and no extra auth service to operate. |
 
-## 10. Known limits
+## 11. Known limits
 
 - One movie per job. Multi-video torrents require an explicit file index.
 - The title/year parser is heuristic; unusual release names may need `resolve`.
 - The copy-and-verify import temporarily needs free space for a second copy of
   the movie.
 - SQLite is single-host. Run one importer per database.
+- Jellyfin integration cannot prove per-item indexing; `indexingVerification`
+  stays `unknown`. Dashboard access has no authentication.
+- The web and Jellyfin profiles are resource-optional; running all services on a
+  Raspberry Pi 5 requires sizing memory and storage accordingly.
 - The database on a bind mount with WAL is fine for this single-container use,
   but do not run the container while editing the database from the host; stop
   the importer first.

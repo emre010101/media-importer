@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    color-scheme: dark;
+    --ink: 15 19 24;
+    --panel: 24 30 37;
+    --edge: 47 57 67;
+    --fg: 236 242 245;
+    --muted: 164 178 189;
+    --accent: 107 220 192;
+    --primary-ink: 13 40 33;
+    --danger: 252 162 169;
+    --success: 137 221 181;
+  }
+
+  html[data-theme='light'] {
+    color-scheme: light;
+    --ink: 242 246 247;
+    --panel: 255 255 255;
+    --edge: 206 217 221;
+    --fg: 20 33 42;
+    --muted: 73 91 103;
+    --accent: 0 106 86;
+    --primary-ink: 255 255 255;
+    --danger: 170 34 56;
+    --success: 14 112 74;
+  }
+
+  body {
+    @apply bg-ink font-sans text-fg antialiased;
+  }
+
+  a {
+    @apply text-accent underline-offset-2 hover:underline;
+  }
+
+  :focus-visible {
+    @apply outline outline-2 outline-offset-2 outline-accent;
+  }
+
+  dialog::backdrop {
+    background: rgb(7 13 19 / 72%);
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border border-edge bg-panel p-4 text-fg shadow-sm sm:p-5;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-edge bg-ink px-3 py-2 text-sm text-fg
+      placeholder:text-muted focus:border-accent;
+  }
+
+  .btn {
+    @apply inline-flex min-h-9 items-center justify-center gap-2 whitespace-nowrap rounded-lg
+      border border-edge bg-panel px-3 py-2 text-sm font-medium text-fg transition
+      hover:border-accent/60 hover:bg-accent/10 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply border-accent bg-accent text-[rgb(var(--primary-ink))] hover:bg-accent/90;
+  }
+
+  .btn-danger {
+    @apply border-danger/30 bg-danger/5 text-danger hover:border-danger/70 hover:bg-danger/10;
+  }
+
+  .nav-item {
+    @apply flex w-full items-center gap-3 rounded-lg border border-transparent px-3 py-2.5
+      text-left text-sm font-medium text-muted transition hover:bg-accent/5 hover:text-fg;
+  }
+
+  .nav-item[aria-current='page'] {
+    @apply border-accent/25 bg-accent/10 text-accent;
+  }
+
+  .view-switcher {
+    @apply flex w-fit max-w-full flex-wrap gap-1 rounded-xl border border-edge bg-panel p-1;
+  }
+
+  .view-switcher button {
+    @apply flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-muted hover:text-fg;
+  }
+
+  .view-switcher button[aria-pressed='true'] {
+    @apply bg-accent/10 text-accent;
+  }
+
+  .list-row {
+    @apply flex w-full items-center gap-3 px-4 py-3.5 text-left transition hover:bg-accent/5 sm:px-5;
+  }
+
+  .feedback {
+    @apply rounded-lg border px-3 py-2 text-sm;
+  }
+
+  .feedback-error {
+    @apply border-danger/30 bg-danger/5 text-danger;
+  }
+
+  .feedback-success {
+    @apply border-success/30 bg-success/5 text-success;
+  }
+}
