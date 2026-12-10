@@ -5,6 +5,7 @@ import com.mediaimporter.common.PageResponse;
 import com.mediaimporter.common.Redactor;
 import com.mediaimporter.config.AppProperties;
 import com.mediaimporter.imports.DownloadedFileCleaner;
+import com.mediaimporter.media.MediaType;
 import com.mediaimporter.source.SourceInfo;
 import com.mediaimporter.source.SourceValidator;
 import com.mediaimporter.transmission.TransmissionClient;
@@ -59,7 +60,13 @@ public class JobService {
 
     @Transactional
     public Job create(String rawSource, String title, Integer year) {
-        return queue(rawSource, title, year, null, "job created");
+        return create(rawSource, title, year, MediaType.MOVIE);
+    }
+
+    @Transactional
+    public Job create(String rawSource, String title, Integer year, MediaType mediaType) {
+        return queue(rawSource, title, year, null,
+                mediaType == null ? MediaType.MOVIE : mediaType, "job created");
     }
 
     @Transactional
@@ -70,11 +77,12 @@ public class JobService {
         // A URL may now serve a different torrent. Only reuse the index for a magnet.
         Integer selection = previous.sourceType() == SourceType.MAGNET ? previous.selectedFileIndex() : null;
         String title = previous.resolvedTitle() != null ? previous.resolvedTitle() : previous.titleHint();
-        return queue(previous.source(), title, previous.resolvedYear(), selection,
+        return queue(previous.source(), title, previous.resolvedYear(), selection, previous.mediaType(),
                 "re-download of job " + previous.id());
     }
 
-    private Job queue(String rawSource, String title, Integer year, Integer selection, String event) {
+    private Job queue(String rawSource, String title, Integer year, Integer selection, MediaType mediaType,
+                      String event) {
         SourceInfo source = sourceValidator.validate(rawSource);
         String normalisedTitle = normaliseTitle(title);
         validateYear(year);
@@ -85,6 +93,7 @@ public class JobService {
                 source.raw(),
                 source.type(),
                 source.redacted(),
+                mediaType,
                 normalisedTitle,
                 null,
                 // A user-supplied year is an explicit override; keep it before the
@@ -134,9 +143,10 @@ public class JobService {
     }
 
     @Transactional(readOnly = true)
-    public PageResponse<Job> list(List<JobStatus> statuses, String query, Boolean movieDeleted, int page, int size) {
-        long total = jobs.count(statuses, query, movieDeleted);
-        List<Job> content = jobs.findPage(statuses, query, movieDeleted, size, (long) page * size);
+    public PageResponse<Job> list(List<JobStatus> statuses, String query, Boolean movieDeleted, MediaType mediaType,
+                                  int page, int size) {
+        long total = jobs.count(statuses, query, movieDeleted, mediaType);
+        List<Job> content = jobs.findPage(statuses, query, movieDeleted, mediaType, size, (long) page * size);
         return PageResponse.of(content, page, size, total);
     }
 
@@ -304,17 +314,16 @@ public class JobService {
     }
 
     @Transactional
-    public Job markMovieDeleted(Job job) {
-        if (job.status() != JobStatus.COMPLETED) {
-            throw ApiException.conflict("Only a completed job has an imported movie to delete");
-        }
-        if (job.movieDeletedAt() != null) {
-            return job;
-        }
+    public List<Job> markMoviesDeleted(List<Job> group) {
         Instant now = clock.instant();
-        Job saved = persist(job.withMovieDeleted(now));
-        events.append(job.id(), job.status(), job.status(), "imported movie deleted", now);
-        return saved;
+        return group.stream().map(job -> {
+            if (job.status() != JobStatus.COMPLETED || job.mediaType() != MediaType.MOVIE) {
+                throw ApiException.conflict("Only a completed movie import can be marked deleted");
+            }
+            Job saved = persist(job.withMovieDeleted(now));
+            events.append(job.id(), job.status(), job.status(), "imported movie deleted", now);
+            return saved;
+        }).toList();
     }
 
     private Job persist(Job job) {

@@ -43,6 +43,8 @@ Jellyfin library. The core stack is two Docker services: **media-importer** and
 - **CLI** in Bash and PowerShell with JSON output.
 - **Movie deletion and re-download** through the dashboard, CLI, or API. Saved
   torrent sources stay available after the imported files are removed.
+- **TV episode imports** place individual episodes and labeled season packs in
+  a separate Jellyfin Shows library.
 - **Recovery** after restart for interrupted submissions and imports, plus
   detection of duplicate jobs and interrupted deletions.
 
@@ -68,7 +70,8 @@ optional Jellyfin profile mounts `movies` read-only:
 <MEDIA_ROOT>/
 ├── downloads/incomplete   # Transmission incomplete dir
 ├── downloads/completed    # Transmission completed dir
-└── movies                 # Jellyfin movie library (import target)
+├── movies                 # Jellyfin Movies library
+└── shows                  # Jellyfin Shows library
 ```
 
 Import flow:
@@ -95,6 +98,25 @@ sequenceDiagram
 
 ## Quick start (Docker Compose)
 
+Run the setup command from the repo on first install or before upgrading to
+TV support. It prepares the configured storage and preserves an existing
+`.env`. Add `--up` on Linux or `-Up` on Windows to build, test that the importer
+can write to the mounts, and start Compose.
+
+```bash
+bash scripts/setup.sh --web --jellyfin --up
+```
+
+```powershell
+.\scripts\setup.ps1 -Web -Jellyfin -Up
+```
+
+For a Linux media path on a separate filesystem, set `MEDIA_ROOT` to a
+directory on it in `.env`, and pass its mount point to `--mount`. For example,
+`bash scripts/setup.sh --mount /mnt/media-usb --web --jellyfin --up`. The same
+option works for USB and NVMe. The default `./data/media` works with local
+storage on Linux and Windows.
+
 Requirements: Docker Engine 24+ with Compose v2 (Docker Desktop on Windows),
 and a 64-bit host. Two GB of RAM is enough for the default 512 MB container
 limits.
@@ -103,7 +125,7 @@ limits.
 cp .env.example .env
 # Edit .env: at minimum change TRANSMISSION_RPC_PASSWORD and TZ.
 
-mkdir -p data/media/downloads/incomplete \
+mkdir -p data/media/shows data/media/downloads/incomplete \
          data/media/downloads/completed \
          data/media/movies \
          data/appdata/media-importer \
@@ -123,7 +145,7 @@ On Windows PowerShell:
 ```powershell
 Copy-Item .env.example .env
 # Edit .env, then:
-docker compose up -d --build
+.\scripts\setup.ps1 -Up
 docker compose ps
 Invoke-RestMethod http://127.0.0.1:8080/actuator/health
 .\cli\media-importer.ps1 health
@@ -156,6 +178,12 @@ folder contains files outside the recorded import, such as manually added
 posters. Move those extra files elsewhere before retrying. An interrupted
 deletion can be finished by running the same command again.
 
+If multiple completed imports point to the same movie file, the dashboard
+shows **Delete both** or **Delete all imports** before deleting it. The video
+is removed once and every confirmed source stays in Saved torrents. In the
+CLI, confirm the number of matching imports with `--expected-jobs N` in Bash
+or `-ExpectedJobs N` in PowerShell.
+
 Set `job_id` or `$jobId` to the completed job ID returned by the first command.
 
 ```bash
@@ -175,6 +203,27 @@ Set `job_id` or `$jobId` to the completed job ID returned by the first command.
 A new download needs the original torrent to be available. A saved URL is
 fetched again and may have expired. Magnet re-downloads also reuse the selected
 file index when the previous import used one.
+
+## Import TV episodes
+
+Add a **Shows** library in Jellyfin at `/media/shows` and keep the Movies library
+at `/media/movies`. In the dashboard, open **Library → Shows → Add TV download**
+or select **TV episodes** in the Downloads form. Finished TV imports appear
+under **Library → Shows**. The CLI accepts `--type tv` in Bash or `-Type tv`
+in PowerShell. The API accepts `"mediaType":"TV"` on job creation. Existing
+jobs and requests without a media type use `MOVIE`.
+
+TV filenames need an episode ID such as `S01E01`. A torrent can contain several
+separately labeled episodes of one show. Supply the series title or year when
+you want to control the folder name. Use consistent overrides across downloads
+for the same show. For example, a TV import can create
+`shows/Example Show (2024)/Season 01/Example Show (2024) S01E01.mkv` and matching
+subtitles. [Jellyfin naming and folder structure](https://jellyfin.org/docs/general/server/media/shows/)
+
+The TV filesystem must support hard links within `shows/` so verified files
+can appear without overwriting existing episodes. Ambiguous names, duplicate
+episode IDs, and files that combine multiple episodes require review. The
+dashboard’s delete and saved-torrent actions apply to movie imports.
 
 ## CLI
 
@@ -217,12 +266,13 @@ roots).
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| `POST` | `/api/v1/jobs` | Queue a magnet or HTTP(S) `.torrent` URL. Returns `202` + `Location`. |
-| `GET` | `/api/v1/jobs` | List jobs. Filters include comma-separated `status`, search `q`, and `movieDeleted=true\|false` for completed imports. Pagination uses `page` (0-based) and `size` (1–100). |
+| `POST` | `/api/v1/jobs` | Queue a magnet or HTTP(S) `.torrent` URL. Optional `mediaType` is `MOVIE` or `TV`. Returns `202` and `Location`. |
+| `GET` | `/api/v1/jobs` | List jobs. Filter by comma-separated `status`, `mediaType`, search `q`, or `movieDeleted=true\|false` for movie imports. Pagination uses `page` (0-based) and `size` (1–100). |
 | `GET` | `/api/v1/jobs/{id}` | Job details, including `allowedTransitions` and nullable `movieDeletedAt`. |
 | `GET` | `/api/v1/jobs/{id}/events` | Persisted job history, including movie deletion. |
 | `GET` | `/api/v1/jobs/{id}/files` | Torrent file list with wanted/video flags. |
-| `DELETE` | `/api/v1/jobs/{id}/movie` | Delete imported files and return the retained completed job. Safe to repeat. |
+| `GET` | `/api/v1/jobs/{id}/movie` | Preview the IDs of completed imports that share a movie file. |
+| `DELETE` | `/api/v1/jobs/{id}/movie` | Delete the file once and mark the confirmed jobs deleted. Supply `expectedJobs` for a shared file. Defaults to one. |
 | `POST` | `/api/v1/jobs/{id}/redownload` | Queue a new job from a deleted movie's saved source. Returns `202` and a new `Location`. |
 | `POST` | `/api/v1/jobs/{id}/pause` | Pause a queued/downloading job. |
 | `POST` | `/api/v1/jobs/{id}/resume` | Resume a paused job. |

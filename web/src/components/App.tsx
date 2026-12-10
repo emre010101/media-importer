@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Archive, Film, Library } from 'lucide-react';
+import { Archive, Film, Library, Tv } from 'lucide-react';
 import {
   api,
+  isImporterUnavailable,
   type CreateJobInput,
   type Job,
   type JellyfinStatus,
@@ -11,7 +12,7 @@ import {
 import { AddJobForm } from './AddJobForm';
 import { JobCard, type JobAction } from './JobCard';
 import { LibraryPanel } from './LibraryPanel';
-import { MovieLibrary } from './MovieLibrary';
+import { ImportedLibrary } from './ImportedLibrary';
 import { SettingsPanel } from './SettingsPanel';
 import { SystemPanel } from './SystemPanel';
 import { OverviewPanel } from './OverviewPanel';
@@ -48,7 +49,8 @@ function AppContent() {
   const [page, setPage] = useState<Page>('overview');
   const [focusedJobId, setFocusedJobId] = useState<string | null>(null);
   const [focusedJob, setFocusedJob] = useState<Job | null>(null);
-  const [libraryView, setLibraryView] = useState<'movies' | 'saved' | 'jellyfin'>('movies');
+  const [libraryView, setLibraryView] = useState<'movies' | 'shows' | 'saved' | 'jellyfin'>('movies');
+  const [initialMediaType, setInitialMediaType] = useState<'MOVIE' | 'TV'>('MOVIE');
   const [jobs, setJobs] = useState<Job[]>([]);
   const [total, setTotal] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
@@ -85,28 +87,26 @@ function AppContent() {
       setTotal(response.totalElements);
       setTotalPages(Math.max(1, response.totalPages));
     } catch (failure) {
-      if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : 'Could not load jobs.');
+      if (!request.signal.aborted) {
+        if (isImporterUnavailable(failure)) setSystemUnavailable(true);
+        else setError(failure instanceof Error ? failure.message : 'Could not load jobs.');
+      }
     } finally {
       if (!request.signal.aborted) setLoadingJobs(false);
     }
   }, [pageIndex, statusFilter, appliedQuery, focusedJobId]);
 
   const refreshStatuses = useCallback(async () => {
-    const [systemResult, jellyfinResult] = await Promise.allSettled([
-      api.status(),
-      api.jellyfinStatus(),
-    ]);
-    if (systemResult.status === 'fulfilled') {
-      setSystem(systemResult.value);
-    }
-    setSystemUnavailable(systemResult.status === 'rejected');
-    if (jellyfinResult.status === 'fulfilled') {
-      setJellyfin(jellyfinResult.value);
-    }
+    const systemCheck = api.status().then((status) => {
+      setSystem(status);
+      setSystemUnavailable(false);
+    }).catch(() => setSystemUnavailable(true));
+    const jellyfinCheck = api.jellyfinStatus().then(setJellyfin).catch(() => setJellyfin(null));
+    await Promise.all([systemCheck, jellyfinCheck]);
   }, []);
 
   useEffect(() => {
-    if (page !== 'downloads') return;
+    if (page !== 'downloads' || systemUnavailable) return;
     setLoadingJobs(true);
     void refreshJobs();
     const jobsTimer = window.setInterval(() => {
@@ -118,7 +118,7 @@ function AppContent() {
       jobsRequest.current?.abort();
       window.clearInterval(jobsTimer);
     };
-  }, [page, refreshJobs]);
+  }, [page, refreshJobs, systemUnavailable]);
 
   useEffect(() => {
     void refreshStatuses();
@@ -132,13 +132,14 @@ function AppContent() {
     };
   }, [refreshStatuses]);
 
-  const showDownloads = (id: string | null = null) => {
+  const showDownloads = (id: string | null = null, mediaType: 'MOVIE' | 'TV' = 'MOVIE') => {
     setFocusedJobId(id);
     setFocusedJob(null);
     setPageIndex(0);
     setQuery('');
     setAppliedQuery('');
     setStatusFilter('');
+    setInitialMediaType(mediaType);
     setPage('downloads');
   };
 
@@ -240,7 +241,16 @@ function AppContent() {
               : system ? 'System degraded' : 'Checking system'}
           </span>
         </header>
-        {error ? (
+        {systemUnavailable ? (
+          <div className="feedback feedback-error flex flex-wrap items-center justify-between gap-3" role="alert">
+            <div>
+              <p className="font-semibold">Media Importer is offline</p>
+              <p>Check that the importer is running and its media storage is mounted and writable.</p>
+            </div>
+            <button type="button" className="btn" onClick={() => void refreshStatuses()}>Try again</button>
+          </div>
+        ) : null}
+        {error && !systemUnavailable ? (
           <div className="feedback feedback-error flex items-start justify-between gap-3" role="alert">
             <span>{error}</span>
             <button className="underline" type="button" onClick={() => setError(null)}>
@@ -257,6 +267,7 @@ function AppContent() {
           </div>
         ) : null}
 
+        <div className="space-y-6" hidden={systemUnavailable}>
         {page === 'overview' ? (
           <OverviewPanel
             system={system}
@@ -267,7 +278,7 @@ function AppContent() {
 
         {page === 'downloads' ? (
           <div className="grid items-start gap-5 xl:grid-cols-[21rem_minmax(0,1fr)]">
-            <AddJobForm onSubmit={createJob} />
+            <AddJobForm initialMediaType={initialMediaType} onSubmit={createJob} />
             <section className="min-w-0 space-y-3" aria-label="Download jobs">
               {focusedJobId && focusedJob?.id === focusedJobId ? (
                 <div className="space-y-2">
@@ -397,6 +408,9 @@ function AppContent() {
               <button type="button" aria-pressed={libraryView === 'movies'} onClick={() => setLibraryView('movies')}>
                 <Film size={16} aria-hidden="true" /> Imported movies
               </button>
+              <button type="button" aria-pressed={libraryView === 'shows'} onClick={() => setLibraryView('shows')}>
+                <Tv size={16} aria-hidden="true" /> Shows
+              </button>
               <button type="button" aria-pressed={libraryView === 'saved'} onClick={() => setLibraryView('saved')}>
                 <Archive size={16} aria-hidden="true" /> Saved torrents
               </button>
@@ -411,7 +425,10 @@ function AppContent() {
                 onScan={() => void requestScan()}
                 onRefresh={() => void refreshStatuses()}
               />
-            ) : <MovieLibrary key={libraryView} saved={libraryView === 'saved'} onQueued={queued} />}
+            ) : (
+              <ImportedLibrary key={libraryView} view={libraryView} onQueued={queued}
+                onSelectJob={showDownloads} onAddShow={() => showDownloads(null, 'TV')} />
+            )}
           </div>
         ) : null}
 
@@ -424,6 +441,7 @@ function AppContent() {
         ) : null}
 
         {page === 'settings' ? <SettingsPanel system={system} jellyfin={jellyfin} /> : null}
+        </div>
       </main>
 
     </div>

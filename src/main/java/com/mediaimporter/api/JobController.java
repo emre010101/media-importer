@@ -4,6 +4,7 @@ import com.mediaimporter.common.PageResponse;
 import com.mediaimporter.imports.MovieLibraryService;
 import com.mediaimporter.job.Job;
 import com.mediaimporter.job.JobService;
+import com.mediaimporter.media.MediaType;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -41,7 +42,7 @@ public class JobController {
     @Operation(summary = "Queue a magnet link or HTTP(S) torrent URL")
     @ApiResponse(responseCode = "202", description = "Job accepted and queued")
     public ResponseEntity<JobResponse> create(@Valid @RequestBody CreateJobRequest request) {
-        Job job = jobs.create(request.source(), request.title(), request.year());
+        Job job = jobs.create(request.source(), request.title(), request.year(), request.mediaType());
         return accepted(job);
     }
 
@@ -50,10 +51,11 @@ public class JobController {
             @RequestParam(required = false) @Size(max = 160) String status,
             @RequestParam(required = false) @Size(max = 200) String q,
             @RequestParam(required = false) Boolean movieDeleted,
+            @RequestParam(required = false) MediaType mediaType,
             @RequestParam(defaultValue = "0") @Min(0) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size
     ) {
-        PageResponse<Job> result = jobs.list(jobs.parseStatuses(status), q, movieDeleted, page, size);
+        PageResponse<Job> result = jobs.list(jobs.parseStatuses(status), q, movieDeleted, mediaType, page, size);
         List<JobResponse> content = result.content().stream().map(JobResponse::from).toList();
         return new PageResponse<>(content, result.page(), result.size(),
                 result.totalElements(), result.totalPages());
@@ -64,10 +66,20 @@ public class JobController {
         return JobResponse.from(jobs.get(id));
     }
 
+    @GetMapping("/{id}/movie")
+    @Operation(summary = "Preview the completed imports that share the movie file")
+    public MovieDeletionPreview previewMovieDeletion(@PathVariable String id) {
+        return new MovieDeletionPreview(movies.previewDeletion(id));
+    }
+
     @DeleteMapping("/{id}/movie")
-    @Operation(summary = "Delete a completed job's imported movie and retain its torrent source")
-    public JobResponse deleteMovie(@PathVariable String id) {
-        return JobResponse.from(movies.deleteMovie(id));
+    @Operation(summary = "Delete the imported movie and retain all confirmed torrent sources")
+    public JobResponse deleteMovie(@PathVariable String id,
+                                   @RequestParam(defaultValue = "1") @Min(1) int expectedJobs) {
+        return JobResponse.from(movies.deleteMovie(id, expectedJobs));
+    }
+
+    public record MovieDeletionPreview(List<String> jobIds) {
     }
 
     @PostMapping("/{id}/redownload")

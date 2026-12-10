@@ -40,6 +40,15 @@ Imported movies and Saved torrents query the importer with
 confirmation and keeps the original source in the backend. A re-download opens
 the new job in Downloads.
 
+Open **Library → Shows** to search and inspect completed TV imports. **Add TV
+download** opens the Downloads form with **TV episodes** selected. The Shows
+view uses `status=COMPLETED&mediaType=TV` so search and pagination exclude
+movies. Browse and play episodes in the Shows library in Jellyfin.
+
+If the backend is offline, the dashboard shows one message with a retry
+button. It continues checking the API and restores the current screen once
+the importer responds.
+
 Important rules:
 
 - The browser calls **only** same-origin `/api/v1/*` through Nginx.

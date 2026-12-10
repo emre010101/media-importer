@@ -81,6 +81,10 @@ address the **media-importer container** can reach (not the browser’s URL):
 
 ## Jellyfin container notes (optional profile)
 
+In the Jellyfin container, configure a Movies library at `/media/movies` and
+a Shows library at `/media/shows`. Both are read-only bind mounts. Running
+the setup script before upgrading creates the host directory for TV imports.
+
 The Compose `jellyfin` profile runs `jellyfin/jellyfin:10.11.6` (pin updated intentionally in the Phase 2 stack). It mounts:
 
 - Jellyfin config/cache under `data/appdata/jellyfin/*`

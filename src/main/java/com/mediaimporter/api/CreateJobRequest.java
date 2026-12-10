@@ -1,5 +1,6 @@
 package com.mediaimporter.api;
 
+import com.mediaimporter.media.MediaType;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -13,6 +14,7 @@ public record CreateJobRequest(
         String title,
         @Min(value = 1888, message = "year must be between 1888 and 2100")
         @Max(value = 2100, message = "year must be between 1888 and 2100")
-        Integer year
+        Integer year,
+        MediaType mediaType
 ) {
 }

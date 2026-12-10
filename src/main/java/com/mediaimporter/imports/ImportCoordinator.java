@@ -13,6 +13,7 @@ import com.mediaimporter.job.JobUpdateConflictException;
 import com.mediaimporter.media.MediaPlan;
 import com.mediaimporter.media.MediaPlanner;
 import com.mediaimporter.media.MediaPlanningException;
+import com.mediaimporter.media.MediaType;
 import com.mediaimporter.transmission.TransmissionClient;
 import com.mediaimporter.transmission.TransmissionException;
 import com.mediaimporter.transmission.TorrentFileMapper;
@@ -110,7 +111,8 @@ public class ImportCoordinator {
         Job prepared = job;
         boolean published = false;
         try {
-            Path recovered = publishedMovie(job);
+            boolean tv = job.mediaType() == MediaType.TV;
+            Path recovered = tv ? null : publishedMovie(job);
             if (recovered != null) {
                 published = true;
                 finish(job, recovered.toString(), fileRepository.findByJobId(job.id()));
@@ -125,36 +127,39 @@ public class ImportCoordinator {
                 }
                 log.info("Re-fetched {} file(s) from Transmission for job {}", files.size(), job.id());
             }
-            MediaPlan plan = planner.plan(
-                    job.torrentName(),
-                    files,
-                    job.resolvedTitle() != null ? job.resolvedTitle() : job.titleHint(),
-                    job.resolvedYear(),
-                    job.selectedFileIndex());
+            List<MediaPlan> plans = planner.plan(job, files);
+            MediaPlan plan = plans.getFirst();
 
+            Integer selectedFileIndex = tv ? job.selectedFileIndex() : Integer.valueOf(plan.selectedFileIndex());
             prepared = jobService.save(job.withSelection(
-                    plan.title(), plan.year(), plan.selectedFileIndex(), clock.instant()));
-            Path targetVideo = properties.media().moviesDir().toAbsolutePath().normalize()
+                    plan.title(), plan.year(), selectedFileIndex, clock.instant()));
+            Path library = tv ? properties.media().showsDir() : properties.media().moviesDir();
+            Path targetVideo = library.toAbsolutePath().normalize()
                     .resolve(plan.directoryName())
                     .resolve(plan.videoName());
             prepared = jobService.save(prepared.withPaths(targetVideo.toString(), null, clock.instant()));
 
-            ImportResult result = importer.importPlan(prepared, plan, files);
+            String libraryPath = tv
+                    ? importer.importEpisodes(prepared, plans, files)
+                    : importer.importPlan(prepared, plan, files).libraryPath();
             published = true;
-            finish(prepared, result.libraryPath(), files);
+            finish(prepared, libraryPath, files);
+            if (tv) {
+                importer.clearEpisodeStaging(prepared);
+            }
         } catch (MediaPlanningException | ImportConflictException | IllegalArgumentException e) {
             log.info("Job {} needs review: {}", job.id(), e.getMessage());
             safeReview(prepared, e.getMessage());
         } catch (IOException e) {
             log.warn("Import I/O failure for job {}: {}", job.id(), e.getMessage());
-            safeFail(prepared, "IMPORT_IO", "Could not read or write the movie files");
+            safeFail(prepared, "IMPORT_IO", "Could not read or write the library files");
         } catch (JobUpdateConflictException e) {
             log.debug("Import update conflict for job {}", job.id());
         } catch (RuntimeException e) {
             log.error("Unexpected import failure for job {}", job.id(), e);
             // Leave published work in IMPORTING so the next pass can recover a failed commit.
             if (!published) {
-                safeFail(prepared, "IMPORT_ERROR", "Unexpected error while importing the movie");
+                safeFail(prepared, "IMPORT_ERROR", "Unexpected error while importing the media");
             }
         }
     }

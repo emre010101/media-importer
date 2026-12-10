@@ -1,5 +1,6 @@
 package com.mediaimporter.job;
 
+import com.mediaimporter.media.MediaType;
 import java.time.Instant;
 
 /**
@@ -11,6 +12,7 @@ public record Job(
         String source,
         SourceType sourceType,
         String sourceRedacted,
+        MediaType mediaType,
         String titleHint,
         String resolvedTitle,
         Integer resolvedYear,
@@ -39,7 +41,7 @@ public record Job(
 ) {
 
     public Job withStatus(JobStatus newStatus, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, newStatus, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, targetPath, libraryPath, failureCode, failureMessage,
                 reviewReason, selectedFileIndex, retryCount, nextAttemptAt, createdAt, now,
@@ -47,49 +49,49 @@ public record Job(
     }
 
     public Job withTorrent(String hash, String name, String directory, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 hash, name, status, progress, downloadRate, etaSeconds, totalBytes, downloadedBytes,
                 directory, targetPath, libraryPath, failureCode, failureMessage, reviewReason,
                 selectedFileIndex, retryCount, nextAttemptAt, createdAt, now, completedAt, movieDeletedAt, version);
     }
 
     public Job withProgress(long downloaded, long total, double percentage, long rate, long eta, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, percentage, rate, eta, total, downloaded,
                 downloadDir, targetPath, libraryPath, failureCode, failureMessage, reviewReason,
                 selectedFileIndex, retryCount, nextAttemptAt, createdAt, now, completedAt, movieDeletedAt, version);
     }
 
     public Job withFailure(String code, String message, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, targetPath, libraryPath, code, message, null,
                 selectedFileIndex, retryCount, nextAttemptAt, createdAt, now, completedAt, movieDeletedAt, version);
     }
 
     public Job withReview(String reason, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, targetPath, libraryPath, null, null,
                 reason, selectedFileIndex, retryCount, nextAttemptAt, createdAt, now, completedAt, movieDeletedAt, version);
     }
 
     public Job withRetry(int attempts, Instant nextAttempt, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, targetPath, libraryPath, failureCode, failureMessage,
                 reviewReason, selectedFileIndex, attempts, nextAttempt, createdAt, now, completedAt, movieDeletedAt, version);
     }
 
     public Job withSelection(String title, Integer year, Integer fileIndex, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, title, year, torrentHash,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, title, year, torrentHash,
                 torrentName, status, progress, downloadRate, etaSeconds, totalBytes, downloadedBytes,
                 downloadDir, targetPath, libraryPath, failureCode, failureMessage, reviewReason,
                 fileIndex, retryCount, nextAttemptAt, createdAt, now, completedAt, movieDeletedAt, version);
     }
 
     public Job withPaths(String target, String library, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, target, library, failureCode, failureMessage,
                 reviewReason, selectedFileIndex, retryCount, nextAttemptAt, createdAt, now,
@@ -97,14 +99,14 @@ public record Job(
     }
 
     public Job withCompleted(String libraryPath, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, JobStatus.COMPLETED, progress, downloadRate, etaSeconds,
                 totalBytes, downloadedBytes, downloadDir, targetPath, libraryPath, null, null, null,
                 selectedFileIndex, retryCount, null, createdAt, now, now, null, version);
     }
 
     public Job withMovieDeleted(Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, targetPath, libraryPath, failureCode, failureMessage,
                 reviewReason, selectedFileIndex, retryCount, nextAttemptAt, createdAt, now,
@@ -112,7 +114,7 @@ public record Job(
     }
 
     public Job withVersion(long newVersion) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, targetPath, libraryPath, failureCode, failureMessage,
                 reviewReason, selectedFileIndex, retryCount, nextAttemptAt, createdAt, updatedAt,
@@ -120,7 +122,7 @@ public record Job(
     }
 
     public Job withNextAttempt(Instant nextAttempt, Instant now) {
-        return new Job(id, source, sourceType, sourceRedacted, titleHint, resolvedTitle, resolvedYear,
+        return new Job(id, source, sourceType, sourceRedacted, mediaType, titleHint, resolvedTitle, resolvedYear,
                 torrentHash, torrentName, status, progress, downloadRate, etaSeconds, totalBytes,
                 downloadedBytes, downloadDir, targetPath, libraryPath, failureCode, failureMessage,
                 reviewReason, selectedFileIndex, retryCount, nextAttempt, createdAt, now, completedAt, movieDeletedAt, version);

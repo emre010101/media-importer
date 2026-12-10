@@ -554,6 +554,12 @@ stale staging directory is removed.
 
 ## 11. Results recorded in this workspace
 
+The TV and deployment update passed all 89 Java tests and packaged with
+`mvn verify` in the Java 25 container. The frontend passed 17 unit tests and
+3 Chromium tests. Isolated checks verified the Nginx outage response,
+TV submission through both CLI clients, Windows preflight and bind-mount
+hard links, and Linux setup with both a simulated mount and an absent mount.
+
 The movie-library update passed the 87-test backend suite and package build,
 17 frontend unit tests, and 2 Chromium tests with mocked APIs. The Java
 integration tests exercised real HTTP and temporary media folders. Both CLI

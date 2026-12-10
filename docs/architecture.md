@@ -296,6 +296,13 @@ commits `movie_deleted_at` and a deletion event before removing the empty
 staging folder. A repeated request can finish a staged deletion without
 touching a movie subsequently published at the original path.
 
+If jobs share the exact same library path, the API previews the group and
+requires confirmation of its size before deleting. It uses the owner's
+verified file plan and saves the confirmed job IDs next to the staged folder
+before the atomic move. That list lets a retry finish the original deletion
+while preserving a new import that subsequently occupies the path. Deletion
+timestamps and events for the group commit together.
+
 The original job stays `COMPLETED`. Re-download requires a recorded deletion
 and creates a fresh `QUEUED` job using the retained source and title/year.
 For magnets, it also carries over the selected file index. An active job for
@@ -429,6 +436,19 @@ erDiagram
   re-polls by hash after restart rather than relying on in-memory state.
 
 ## 8. Naming rules
+
+Movie jobs keep the existing one-video plan. TV jobs persist `media_type=TV`
+and plan every selected, individually labeled episode in one show. The planner
+uses the `S01E01` identifier and maps matching subtitles alongside each episode
+under `shows/Series/Season 01`. The Movies list and its deletion endpoint remain
+scoped to movie jobs.
+
+The TV importer checks the planned destinations for conflicts, stages and
+verifies each file, then publishes them with no-overwrite hard links. It keeps
+the verified staging files until the job commits. A retry can recognize its
+own published file by comparing it to the staged file and continue with the
+remaining episodes. Existing season directories and other episodes are
+preserved throughout.
 
 Given one selected video, the output is:
 

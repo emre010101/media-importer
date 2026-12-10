@@ -166,6 +166,10 @@ job would leave it unable to resume safely. Cancel it instead.
   `ImportConflictException` and move the job to `NEEDS_REVIEW`.
 - Write the import ownership marker before the atomic publish. Recovery must
   verify the marker and video size before completing an interrupted import.
+- TV imports stage verified files under `shows/.media-importer-incoming`.
+  Publish complete files using no-overwrite hard links. Keep the staging
+  files through the database commit so a retry can identify its own published
+  episodes. Never remove or replace an existing season directory.
 - Movie deletion uses the completed job's recorded library path and validates
   the video, imported subtitles, and enclosing directory before staging the
   deletion. Keep the staging directory until the deletion timestamp commits.
@@ -239,6 +243,8 @@ Update the relevant document with behavior changes:
 ## Known limitations
 
 - One movie per job; multi-video packs require an explicit file index.
+- One show per TV job. Separately labeled episodes can share a job and are
+  published into the Shows library. Combined episode files require review.
 - Title/year parsing is offline and heuristic. A missing year requires
   `resolve`; no year is invented.
 - SQLite supports one importer instance per database file.

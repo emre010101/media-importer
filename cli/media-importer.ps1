@@ -16,7 +16,7 @@ function Show-Usage {
 media-importer CLI (PowerShell)
 
 Usage:
-  media-importer.ps1 add <magnet-or-http-url> [-Title TITLE] [-Year YEAR]
+  media-importer.ps1 add <magnet-or-http-url> [-Title TITLE] [-Year YEAR] [-Type movie|tv]
   media-importer.ps1 list [-Status STATUS] [-MovieDeleted true|false] [-Query TEXT] [-Page N] [-Size N]
   media-importer.ps1 status <id>
   media-importer.ps1 watch <id> [-Interval SECONDS]
@@ -27,7 +27,7 @@ Usage:
   media-importer.ps1 files <id>
   media-importer.ps1 resolve <id> [-Title TITLE] [-Year YEAR] [-FileIndex N]
   media-importer.ps1 import <id>
-  media-importer.ps1 delete-movie <id> -Yes
+  media-importer.ps1 delete-movie <id> -Yes [-ExpectedJobs N]
   media-importer.ps1 redownload <id>
   media-importer.ps1 health
   media-importer.ps1 help
@@ -115,6 +115,11 @@ switch ($Command.ToLowerInvariant()) {
         $year = Get-OptionValue $Rest '-Year'
         if ($title) { $body.title = $title }
         if ($year) { $body.year = [int]$year }
+        if ($Rest -contains '-Type') {
+            $mediaType = Get-OptionValue $Rest '-Type'
+            if ($mediaType -notin @('movie', 'tv')) { throw '-Type requires movie or tv' }
+            $body.mediaType = $mediaType.ToUpperInvariant()
+        }
         Invoke-Api -Method Post -Path '/jobs' -Body $body
     }
     'list' {
@@ -147,11 +152,20 @@ switch ($Command.ToLowerInvariant()) {
         Invoke-Api -Method Post -Path "/jobs/$($Rest[0])/$($Command.ToLowerInvariant())"
     }
     'delete-movie' {
-        if ($Rest.Count -ne 2 -or $Rest[1] -ne '-Yes') {
+        if ($Rest.Count -lt 2 -or $Rest[1] -ne '-Yes') {
             throw 'Use delete-movie <id> -Yes to permanently delete the imported files'
         }
         $id = [uri]::EscapeDataString($Rest[0])
-        Invoke-Api -Method Delete -Path "/jobs/$id/movie"
+        $path = "/jobs/$id/movie"
+        if ($Rest.Count -ne 2) {
+            $count = 0
+            if ($Rest.Count -ne 4 -or $Rest[2] -ne '-ExpectedJobs' -or
+                ![int]::TryParse($Rest[3], [ref]$count) -or $count -lt 1) {
+                throw '-ExpectedJobs requires a positive count'
+            }
+            $path += "?expectedJobs=$count"
+        }
+        Invoke-Api -Method Delete -Path $path
     }
     'redownload' {
         if ($Rest.Count -ne 1) { throw 'redownload requires one job id' }

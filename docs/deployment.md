@@ -20,6 +20,28 @@ Optional/Jellyfin-specific behavior is documented in `docs/jellyfin-integration.
 | A real disk for media | Do not use the Pi's SD card for a movie library. Use an SSD/NVMe/USB disk. |
 | Free space | The import copies the movie into the library, so keep at least one movie's size plus `MIN_FREE_DISK_BYTES` free. |
 
+### Prepare and check a deployment
+
+On Linux, use `bash scripts/setup.sh --web --jellyfin`. On Windows PowerShell,
+use `.\scripts\setup.ps1 -Web -Jellyfin`. Omit either profile flag to skip that
+service. These commands create missing directories, generate a Transmission
+password for a new `.env`, and print the dashboard and Jellyfin addresses.
+With `--up` or `-Up`, they also build and run a write probe as the importer
+container user before Compose starts. The probe reports if the TV library
+filesystem lacks hard-link support.
+
+On Linux, set `MEDIA_ROOT` to a directory **under** your mounted USB or NVMe
+filesystem and pass `--mount /your/mountpoint` to check the mount before
+creating directories. Mount the disk persistently before Docker starts at boot.
+Use a media path such as `/mnt/media-usb/media` that exists only on the mounted
+volume. Compose refuses to create a missing host media path. On Windows,
+`MEDIA_ROOT` can stay relative or point to a Docker-accessible drive, such as
+`D:/media-importer`.
+
+Run the setup command when upgrading an existing deployment so it creates
+`shows/` before the Jellyfin container gets its new read-only mount. Create a
+Jellyfin Shows library at `/media/shows` after the restart.
+
 Only the API port is published, and only on loopback. Transmission's RPC port
 is not published. The BitTorrent peer port (`51413` TCP/UDP) is published.
 
@@ -36,7 +58,8 @@ media-importer/
 │   │   ├── downloads/
 │   │   │   ├── incomplete/
 │   │   │   └── completed/
-│   │   └── movies/          # Jellyfin library
+│   │   ├── movies/          # Jellyfin Movies library
+│   │   └── shows/           # Jellyfin Shows library
 │   └── appdata/
 │       ├── media-importer/  # SQLite DB
 │       ├── transmission/    # Transmission config/state
@@ -53,7 +76,7 @@ The importer image runs as `${PUID}:${PGID}` (default `1000:1000`). Transmission
 uses the same values. The host directories must be writable by that identity:
 
 ```bash
-mkdir -p data/media/downloads/incomplete \
+mkdir -p data/media/shows data/media/downloads/incomplete \
          data/media/downloads/completed \
          data/media/movies \
          data/appdata/media-importer \
@@ -84,6 +107,7 @@ New-Item -ItemType Directory -Force `
   data\media\downloads\incomplete, `
   data\media\downloads\completed, `
   data\media\movies, `
+  data\media\shows, `
   data\appdata\media-importer, `
   data\appdata\transmission | Out-Null
 
@@ -301,7 +325,8 @@ For a host install, another container, or another machine:
 | Container on the same Docker host | Mount `/path/to/media-importer/data/media/movies` into the Jellyfin container, then add that container path. |
 | Another machine | Share the movies directory read-only (NFS/SMB) and add the mount. |
 
-Add a **Movies** library pointing at `movies/`. The importer does not write
+Add a **Movies** library pointing at `movies/` and a **Shows** library pointing
+at `shows/` when you import TV. The importer does not write
 Jellyfin metadata, images, or NFO files. Jellyfin performs its own scan and
 metadata lookup. Avoid pointing Jellyfin at `downloads/`; only `movies/` is a
 stable library.

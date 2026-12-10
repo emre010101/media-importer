@@ -3,6 +3,7 @@ package com.mediaimporter.api;
 import com.mediaimporter.job.Job;
 import com.mediaimporter.job.JobStateMachine;
 import com.mediaimporter.job.JobStatus;
+import com.mediaimporter.media.MediaType;
 
 import java.time.Instant;
 import java.util.List;
@@ -10,6 +11,7 @@ import java.util.List;
 public record JobResponse(
         String id,
         JobStatus status,
+        MediaType mediaType,
         String sourceType,
         String source,
         String title,
@@ -40,6 +42,7 @@ public record JobResponse(
         return new JobResponse(
                 job.id(),
                 job.status(),
+                job.mediaType(),
                 job.sourceType().name(),
                 job.sourceRedacted(),
                 title,

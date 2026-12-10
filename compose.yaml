@@ -61,7 +61,11 @@ services:
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     volumes:
-      - ${MEDIA_ROOT:-./data/media}:/media
+      - type: bind
+        source: ${MEDIA_ROOT:-./data/media}
+        target: /media
+        bind:
+          create_host_path: false
       - ${DATA_ROOT:-./data/appdata}/media-importer:/data
     read_only: true
     tmpfs:
@@ -94,7 +98,11 @@ services:
       - "${TRANSMISSION_PEER_PORT:-51413}:51413/udp"
     volumes:
       - ${DATA_ROOT:-./data/appdata}/transmission:/config
-      - ${MEDIA_ROOT:-./data/media}:/media
+      - type: bind
+        source: ${MEDIA_ROOT:-./data/media}
+        target: /media
+        bind:
+          create_host_path: false
     mem_limit: ${TRANSMISSION_MEMORY_LIMIT:-512m}
     cpus: 1.0
     security_opt:
@@ -123,7 +131,18 @@ services:
     volumes:
       - ${JELLYFIN_CONFIG_DIR:-./data/appdata/jellyfin/config}:/config
       - ${JELLYFIN_CACHE_DIR:-./data/appdata/jellyfin/cache}:/cache
-      - ${MEDIA_ROOT:-./data/media}/movies:/media/movies:ro
+      - type: bind
+        source: ${MEDIA_ROOT:-./data/media}/movies
+        target: /media/movies
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${MEDIA_ROOT:-./data/media}/shows
+        target: /media/shows
+        read_only: true
+        bind:
+          create_host_path: false
     mem_limit: ${JELLYFIN_MEMORY_LIMIT:-1g}
     cpus: 2.0
     security_opt:

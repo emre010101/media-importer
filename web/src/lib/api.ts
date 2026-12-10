@@ -14,6 +14,7 @@ export type JobStatus =
 export interface Job {
   id: string;
   status: JobStatus;
+  mediaType?: 'MOVIE' | 'TV';
   sourceType: string;
   source: string;
   title: string | null;
@@ -109,6 +110,7 @@ export interface CreateJobInput {
   source: string;
   title?: string;
   year?: number;
+  mediaType?: 'MOVIE' | 'TV';
 }
 
 export interface ResolveJobInput {
@@ -127,6 +129,11 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+export function isImporterUnavailable(failure: unknown): boolean {
+  return failure instanceof ApiError
+    && (failure.code === 'IMPORTER_UNAVAILABLE' || [0, 502, 503, 504].includes(failure.status));
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -170,7 +177,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   listJobs(
-    params: { page?: number; size?: number; status?: string; q?: string; movieDeleted?: boolean } = {},
+    params: { page?: number; size?: number; status?: string; q?: string; movieDeleted?: boolean; mediaType?: 'MOVIE' | 'TV' } = {},
     signal?: AbortSignal,
   ) {
     const query = new URLSearchParams();
@@ -184,6 +191,9 @@ export const api = {
     }
     if (params.movieDeleted !== undefined) {
       query.set('movieDeleted', String(params.movieDeleted));
+    }
+    if (params.mediaType) {
+      query.set('mediaType', params.mediaType);
     }
     return request<PageResponse<Job>>(`/api/v1/jobs?${query.toString()}`, { signal });
   },
@@ -199,8 +209,12 @@ export const api = {
     return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}`, { signal });
   },
 
-  deleteMovie(id: string) {
-    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/movie`, { method: 'DELETE' });
+  previewMovieDeletion(id: string, signal?: AbortSignal) {
+    return request<{ jobIds: string[] }>(`/api/v1/jobs/${encodeURIComponent(id)}/movie`, { signal });
+  },
+
+  deleteMovie(id: string, expectedJobs: number) {
+    return request<Job>(`/api/v1/jobs/${encodeURIComponent(id)}/movie?expectedJobs=${expectedJobs}`, { method: 'DELETE' });
   },
 
   redownload(id: string) {

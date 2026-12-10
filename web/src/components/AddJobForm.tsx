@@ -1,19 +1,16 @@
 import { useState } from 'react';
-
-export interface AddJobInput {
-  source: string;
-  title?: string;
-  year?: number;
-}
+import type { CreateJobInput } from '../lib/api';
 
 interface Props {
-  onSubmit: (input: AddJobInput) => Promise<void>;
+  onSubmit: (input: CreateJobInput) => Promise<void>;
+  initialMediaType?: CreateJobInput['mediaType'];
 }
 
-export function AddJobForm({ onSubmit }: Props) {
+export function AddJobForm({ onSubmit, initialMediaType = 'MOVIE' }: Props) {
   const [source, setSource] = useState('');
   const [title, setTitle] = useState('');
   const [year, setYear] = useState('');
+  const [isTv, setIsTv] = useState(initialMediaType === 'TV');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,6 +40,7 @@ export function AddJobForm({ onSubmit }: Props) {
         source: trimmedSource,
         title: title.trim() || undefined,
         year: parsedYear,
+        ...(isTv ? { mediaType: 'TV' } : {}),
       });
       setSource('');
       setTitle('');
@@ -74,6 +72,14 @@ export function AddJobForm({ onSubmit }: Props) {
           spellCheck={false}
         />
       </label>
+      <label className="block text-sm">
+        <span className="mb-1 block">Media type</span>
+        <select className="input" value={isTv ? 'tv' : 'movie'} onChange={(event) => setIsTv(event.target.value === 'tv')}>
+          <option value="movie">Movie</option>
+          <option value="tv">TV episodes</option>
+        </select>
+      </label>
+      {isTv ? <p className="text-sm text-muted">Use episode filenames such as S01E01. You can queue several episodes of one show together.</p> : null}
       <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
         <label className="block text-sm">
           <span className="mb-1 block text-fg">Title override</span>

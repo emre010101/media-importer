@@ -54,6 +54,7 @@ export function JobCard({ job, busy = false, highlighted = false, onAction, onRe
             {job.title ?? job.torrentName ?? 'Untitled download'}
           </h3>
           <p className="mt-1 truncate text-xs text-muted">
+            {job.mediaType === 'TV' ? 'TV · ' : ''}
             {job.year ? `${job.year} · ` : ''}
             {job.source}
           </p>

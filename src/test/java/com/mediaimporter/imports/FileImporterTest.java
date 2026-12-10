@@ -6,6 +6,7 @@ import com.mediaimporter.job.JobFileInfo;
 import com.mediaimporter.job.JobStatus;
 import com.mediaimporter.job.SourceType;
 import com.mediaimporter.media.MediaPlan;
+import com.mediaimporter.media.MediaType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -101,7 +102,7 @@ class FileImporterTest {
         Instant now = Instant.now();
         return new Job(
                 "job", "magnet:?xt=urn:btih:" + "d".repeat(40), SourceType.MAGNET,
-                "magnet:?xt=urn:btih:" + "d".repeat(40), null, "Movie", 2020,
+                "magnet:?xt=urn:btih:" + "d".repeat(40), MediaType.MOVIE, null, "Movie", 2020,
                 "d".repeat(40), "Movie.2020.1080p", JobStatus.IMPORTING,
                 1, 0, 0, 2048 + 64, 2048 + 64,
                 completed.toString(), movies.resolve("Movie (2020)/Movie (2020).mkv").toString(), null,

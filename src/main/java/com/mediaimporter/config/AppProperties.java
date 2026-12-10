@@ -30,6 +30,9 @@ public record AppProperties(
             @NotNull Path completedDir,
             @NotNull Path moviesDir
     ) {
+        public Path showsDir() {
+            return root.resolve("shows");
+        }
     }
 
     public record Transmission(

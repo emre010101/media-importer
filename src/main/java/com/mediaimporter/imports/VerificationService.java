@@ -8,10 +8,10 @@ import com.mediaimporter.job.JobFileRepository;
 import com.mediaimporter.job.JobService;
 import com.mediaimporter.job.JobStatus;
 import com.mediaimporter.job.JobUpdateConflictException;
-import com.mediaimporter.media.MediaNaming;
 import com.mediaimporter.media.MediaPlan;
 import com.mediaimporter.media.MediaPlanner;
 import com.mediaimporter.media.MediaPlanningException;
+import com.mediaimporter.media.MediaType;
 import com.mediaimporter.transmission.TorrentFileMapper;
 import com.mediaimporter.transmission.TorrentInfo;
 import com.mediaimporter.transmission.TransmissionClient;
@@ -23,7 +23,6 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -112,20 +111,18 @@ public class VerificationService {
 
         MediaPlan plan;
         try {
-            String explicitTitle = job.resolvedTitle() != null ? job.resolvedTitle() : job.titleHint();
-            plan = planner.plan(torrent.name(), files, explicitTitle, job.resolvedYear(),
-                    job.selectedFileIndex());
+            plan = planner.plan(job, torrent.name(), files).getFirst();
         } catch (MediaPlanningException e) {
             return jobs.markNeedsReview(job, e.getMessage());
         }
 
-        Path targetDirectory = com.mediaimporter.common.PathSafety.resolveWithin(
-                properties.media().moviesDir().toAbsolutePath().normalize(), plan.directoryName());
-        Path targetVideo = targetDirectory.resolve(
-                plan.fileNameBase() + "." + plan.videoExtension());
+        boolean tv = job.mediaType() == MediaType.TV;
+        Path library = tv ? properties.media().showsDir() : properties.media().moviesDir();
+        Path targetDirectory = PathSafety.resolveWithin(library, plan.directoryName());
+        Path targetVideo = targetDirectory.resolve(plan.videoName());
 
-        Job selected = job.withSelection(plan.title(), plan.year(), plan.selectedFileIndex(),
-                java.time.Instant.now());
+        Integer selectedFileIndex = tv ? job.selectedFileIndex() : Integer.valueOf(plan.selectedFileIndex());
+        Job selected = job.withSelection(plan.title(), plan.year(), selectedFileIndex, java.time.Instant.now());
         selected = jobs.save(selected);
         selected = jobs.save(selected.withPaths(targetVideo.toString(), null, java.time.Instant.now()));
 

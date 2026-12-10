@@ -31,6 +31,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=build --chown=${APP_UID}:${APP_GID} /build/target/media-importer.jar /app/media-importer.jar
+COPY scripts/check-storage.sh /app/check-storage.sh
 
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50 -XX:+UseSerialGC -Xss512k --enable-native-access=ALL-UNNAMED -Djava.io.tmpdir=/tmp"
 ENV TZ=UTC

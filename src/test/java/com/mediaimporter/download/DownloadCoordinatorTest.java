@@ -1,5 +1,6 @@
 package com.mediaimporter.download;
 
+import com.mediaimporter.media.MediaType;
 import com.mediaimporter.job.Job;
 import com.mediaimporter.job.JobStatus;
 import com.mediaimporter.job.SourceType;
@@ -40,6 +41,7 @@ class DownloadCoordinatorTest {
                 "magnet:?xt=urn:btih:" + hash,
                 SourceType.MAGNET,
                 "magnet:?xt=urn:btih:" + hash,
+                MediaType.MOVIE,
                 null,
                 null,
                 null,

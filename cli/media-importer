@@ -9,7 +9,7 @@ usage() {
 media-importer CLI
 
 Usage:
-  media-importer add <magnet-or-http-url> [--title TITLE] [--year YEAR]
+  media-importer add <magnet-or-http-url> [--title TITLE] [--year YEAR] [--type movie|tv]
   media-importer list [--status STATUS] [--movie-deleted true|false] [--query TEXT] [--page N] [--size N]
   media-importer status <id>
   media-importer watch <id> [--interval SECONDS]
@@ -20,7 +20,7 @@ Usage:
   media-importer files <id>
   media-importer resolve <id> [--title TITLE] [--year YEAR] [--file-index N]
   media-importer import <id>
-  media-importer delete-movie <id> --yes
+  media-importer delete-movie <id> --yes [--expected-jobs N]
   media-importer redownload <id>
   media-importer health
   media-importer help
@@ -95,10 +95,19 @@ case "$cmd" in
     shift || true
     title=""
     year=""
+    media_type=""
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --title) title="${2:-}"; shift 2 ;;
         --year) year="${2:-}"; shift 2 ;;
+        --type)
+          case "${2:-}" in
+            movie|MOVIE) media_type=MOVIE ;;
+            tv|TV) media_type=TV ;;
+            *) die "--type requires movie or tv" ;;
+          esac
+          shift 2
+          ;;
         *) die "unknown option: $1" ;;
       esac
     done
@@ -106,6 +115,7 @@ case "$cmd" in
     body="{\"source\":\"${source_json}\""
     [[ -n "$title" ]] && body+=",\"title\":\"$(printf '%s' "$title" | json_escape)\""
     [[ -n "$year" ]] && body+=",\"year\":${year}"
+    [[ -n "$media_type" ]] && body+=",\"mediaType\":\"${media_type}\""
     body+="}"
     api_call POST /jobs "$body"
     ;;
@@ -160,8 +170,14 @@ case "$cmd" in
     ;;
 
   delete-movie)
-    [[ $# -eq 2 && "${2:-}" == --yes ]] || die "use delete-movie <id> --yes to permanently delete the imported files"
-    api_call DELETE "/jobs/$(url_encode "$1")/movie"
+    [[ "${2:-}" == --yes ]] || die "use delete-movie <id> --yes to permanently delete the imported files"
+    path="/jobs/$(url_encode "$1")/movie"
+    if [[ $# -ne 2 ]]; then
+      [[ $# -eq 4 && "$3" == --expected-jobs && "$4" =~ ^[1-9][0-9]*$ ]] ||
+        die "--expected-jobs requires a positive count"
+      path+="?expectedJobs=$4"
+    fi
+    api_call DELETE "$path"
     ;;
 
   redownload)

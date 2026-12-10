@@ -2,8 +2,10 @@
 
 - Keep static Astro output and route all API requests through
   `src/lib/api.ts`. Preserve the same-origin `/api/v1` paths.
-- Use importer job data for Imported movies and Saved torrents. Jellyfin is an
-  optional browsing view. Only imported jobs can initiate a file deletion.
+- Use importer job data for Imported movies, Shows, and Saved torrents.
+  Filter completed TV jobs in the API so search and pagination stay accurate.
+  Jellyfin is an optional browsing view. File deletion in the Library is scoped
+  to imported movies.
 - Keep the destructive confirmation keyboard accessible. Its default focus
   belongs on Keep movie. Show API conflicts in the dialog and leave its
   confirmation available for retry.

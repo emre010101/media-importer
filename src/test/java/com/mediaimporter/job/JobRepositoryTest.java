@@ -1,5 +1,6 @@
 package com.mediaimporter.job;
 
+import com.mediaimporter.media.MediaType;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -64,7 +65,7 @@ class JobRepositoryTest {
         jobs.insert(first);
         Job second = new Job(
                 "second", "magnet:?xt=urn:btih:" + "b".repeat(40), SourceType.MAGNET,
-                "magnet:?xt=urn:btih:" + "b".repeat(40), "Second Movie", null, null,
+                "magnet:?xt=urn:btih:" + "b".repeat(40), MediaType.MOVIE, "Second Movie", null, null,
                 "b".repeat(40), "Second.Movie.2021", JobStatus.DOWNLOADING, 0, 0, 0, 0, 0,
                 null, null, null, null, null, null, null, 0, null,
                 Instant.now(), Instant.now(), null, null, 0);
@@ -72,10 +73,10 @@ class JobRepositoryTest {
 
         assertEquals(1, jobs.findByStatuses(List.of(JobStatus.QUEUED), 10).size());
         assertEquals(1, jobs.findByStatuses(List.of(JobStatus.DOWNLOADING), 10).size());
-        assertEquals(2, jobs.count(List.of(), null, null));
-        assertEquals(1, jobs.count(List.of(JobStatus.DOWNLOADING), null, null));
-        assertEquals(1, jobs.count(List.of(), "second", null));
-        assertEquals(1, jobs.findPage(List.of(), null, null, 1, 0).size());
+        assertEquals(2, jobs.count(List.of(), null, null, null));
+        assertEquals(1, jobs.count(List.of(JobStatus.DOWNLOADING), null, null, null));
+        assertEquals(1, jobs.count(List.of(), "second", null, null));
+        assertEquals(1, jobs.findPage(List.of(), null, null, null, 1, 0).size());
         assertEquals(1, jobs.findByTorrentHash("b".repeat(40)).stream().count());
         assertTrue(jobs.existsByTorrentHash("b".repeat(40)));
     }
@@ -131,6 +132,7 @@ class JobRepositoryTest {
                 "magnet:?xt=urn:btih:" + hash,
                 SourceType.MAGNET,
                 "magnet:?xt=urn:btih:" + hash,
+                MediaType.MOVIE,
                 "Test Movie",
                 null, null,
                 hash,

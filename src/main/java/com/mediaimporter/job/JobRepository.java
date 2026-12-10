@@ -1,5 +1,6 @@
 package com.mediaimporter.job;
 
+import com.mediaimporter.media.MediaType;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -15,7 +16,7 @@ import java.util.Optional;
 public class JobRepository {
 
     private static final String COLUMNS = """
-            id, source, source_type, source_redacted, title_hint, resolved_title, resolved_year,
+            id, source, source_type, source_redacted, media_type, title_hint, resolved_title, resolved_year,
             torrent_hash, torrent_name, status, progress, download_rate, eta_seconds, total_bytes,
             downloaded_bytes, download_dir, target_path, library_path, failure_code, failure_message,
             review_reason, selected_file_index, retry_count, next_attempt_at, created_at, updated_at,
@@ -32,13 +33,13 @@ public class JobRepository {
 
     public boolean insert(Job job) {
         int rows = jdbc.sql("""
-                        INSERT INTO jobs (id, source, source_type, source_redacted, title_hint,
+                        INSERT INTO jobs (id, source, source_type, source_redacted, media_type, title_hint,
                             resolved_title, resolved_year, torrent_hash, torrent_name, status, progress,
                             download_rate, eta_seconds, total_bytes, downloaded_bytes, download_dir,
                             target_path, library_path, failure_code, failure_message, review_reason,
                             selected_file_index, retry_count, next_attempt_at, created_at, updated_at,
                             completed_at, movie_deleted_at, version)
-                        SELECT :id, :source, :sourceType, :sourceRedacted, :titleHint, :resolvedTitle,
+                        SELECT :id, :source, :sourceType, :sourceRedacted, :mediaType, :titleHint, :resolvedTitle,
                             :resolvedYear, :torrentHash, :torrentName, :status, :progress, :downloadRate,
                             :etaSeconds, :totalBytes, :downloadedBytes, :downloadDir, :targetPath,
                             :libraryPath, :failureCode, :failureMessage, :reviewReason, :selectedFileIndex,
@@ -52,6 +53,7 @@ public class JobRepository {
                 .param("source", job.source())
                 .param("sourceType", job.sourceType().name())
                 .param("sourceRedacted", job.sourceRedacted())
+                .param("mediaType", job.mediaType().name())
                 .param("titleHint", job.titleHint())
                 .param("resolvedTitle", job.resolvedTitle())
                 .param("resolvedYear", job.resolvedYear())
@@ -206,8 +208,9 @@ public class JobRepository {
                 .list();
     }
 
-    public List<Job> findPage(List<JobStatus> statuses, String query, Boolean movieDeleted, int limit, long offset) {
-        QueryParts parts = queryParts(statuses, query, movieDeleted);
+    public List<Job> findPage(List<JobStatus> statuses, String query, Boolean movieDeleted, MediaType mediaType,
+                              int limit, long offset) {
+        QueryParts parts = queryParts(statuses, query, movieDeleted, mediaType);
         return jdbc.sql("SELECT " + COLUMNS + " FROM jobs" + parts.where()
                         + " ORDER BY created_at DESC, id LIMIT :limit OFFSET :offset")
                 .params(parts.params())
@@ -217,8 +220,8 @@ public class JobRepository {
                 .list();
     }
 
-    public long count(List<JobStatus> statuses, String query, Boolean movieDeleted) {
-        QueryParts parts = queryParts(statuses, query, movieDeleted);
+    public long count(List<JobStatus> statuses, String query, Boolean movieDeleted, MediaType mediaType) {
+        QueryParts parts = queryParts(statuses, query, movieDeleted, mediaType);
         Long count = jdbc.sql("SELECT COUNT(*) FROM jobs" + parts.where())
                 .params(parts.params())
                 .query(Long.class)
@@ -230,18 +233,13 @@ public class JobRepository {
         return findByTorrentHash(hash).isPresent();
     }
 
-    public boolean hasOtherLibraryOwner(Job job) {
-        return jdbc.sql("""
-                        SELECT EXISTS (
-                            SELECT 1 FROM jobs
-                            WHERE library_path = :path AND id <> :id
-                              AND status = 'COMPLETED' AND movie_deleted_at IS NULL
-                        )
-                        """)
-                .param("path", job.libraryPath())
-                .param("id", job.id())
-                .query(Boolean.class)
-                .single();
+    public List<Job> findImportedMoviesAt(String libraryPath) {
+        return jdbc.sql("SELECT " + COLUMNS + " FROM jobs WHERE library_path = :path"
+                        + " AND status = 'COMPLETED' AND media_type = 'MOVIE' AND movie_deleted_at IS NULL"
+                        + " ORDER BY completed_at DESC, id")
+                .param("path", libraryPath)
+                .query(MAPPER)
+                .list();
     }
 
     public int countByStatus(JobStatus status) {
@@ -257,7 +255,7 @@ public class JobRepository {
         return count == null ? 0 : count.intValue();
     }
 
-    private QueryParts queryParts(List<JobStatus> statuses, String query, Boolean movieDeleted) {
+    private QueryParts queryParts(List<JobStatus> statuses, String query, Boolean movieDeleted, MediaType mediaType) {
         List<String> clauses = new ArrayList<>();
         java.util.Map<String, Object> params = new java.util.LinkedHashMap<>();
         if (!statuses.isEmpty()) {
@@ -265,8 +263,12 @@ public class JobRepository {
             params.put("statuses", statuses.stream().map(JobStatus::name).toList());
         }
         if (movieDeleted != null) {
-            clauses.add("status = 'COMPLETED' AND library_path IS NOT NULL");
+            clauses.add("status = 'COMPLETED' AND media_type = 'MOVIE' AND library_path IS NOT NULL");
             clauses.add(movieDeleted ? "movie_deleted_at IS NOT NULL" : "movie_deleted_at IS NULL");
+        }
+        if (mediaType != null) {
+            clauses.add("media_type = :mediaType");
+            params.put("mediaType", mediaType.name());
         }
         if (query != null && !query.isBlank()) {
             clauses.add("(LOWER(source_redacted) LIKE :query OR LOWER(COALESCE(torrent_name, '')) LIKE :query"
@@ -287,6 +289,7 @@ public class JobRepository {
                 rs.getString("source"),
                 SourceType.valueOf(rs.getString("source_type")),
                 rs.getString("source_redacted"),
+                MediaType.valueOf(rs.getString("media_type")),
                 rs.getString("title_hint"),
                 rs.getString("resolved_title"),
                 nullableInt(rs, "resolved_year"),

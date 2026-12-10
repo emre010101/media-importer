@@ -1,5 +1,6 @@
 package com.mediaimporter.media;
 
+import com.mediaimporter.job.Job;
 import com.mediaimporter.job.JobFileInfo;
 import org.springframework.stereotype.Component;
 
@@ -8,6 +9,18 @@ import java.util.List;
 
 @Component
 public class MediaPlanner {
+
+    public List<MediaPlan> plan(Job job, List<JobFileInfo> files) {
+        return plan(job, job.torrentName(), files);
+    }
+
+    public List<MediaPlan> plan(Job job, String torrentName, List<JobFileInfo> files) {
+        String title = job.resolvedTitle() != null ? job.resolvedTitle() : job.titleHint();
+        if (job.mediaType() == MediaType.TV) {
+            return TvPlanner.plan(torrentName, files, title, job.resolvedYear(), job.selectedFileIndex());
+        }
+        return List.of(plan(torrentName, files, title, job.resolvedYear(), job.selectedFileIndex()));
+    }
 
     public MediaPlan plan(
             String torrentName,
@@ -56,6 +69,11 @@ public class MediaPlanner {
         String libraryName = MediaNaming.safeLibraryName(
                 guess.title() + " (" + guess.year() + ")");
         String videoExtension = MediaNaming.extension(selected.path());
+        return new MediaPlan(guess.title(), guess.year(), libraryName, libraryName,
+                videoExtension, selected.fileIndex(), subtitles(files, selected));
+    }
+
+    static List<MediaPlan.SubtitleTarget> subtitles(List<JobFileInfo> files, JobFileInfo selected) {
         String selectedBase = MediaNaming.baseName(selected.path());
         String selectedParent = MediaNaming.parent(selected.path());
 
@@ -78,13 +96,6 @@ public class MediaPlanner {
                     file.fileIndex(), suffix, MediaNaming.extension(file.path())));
         }
 
-        return new MediaPlan(
-                guess.title(),
-                guess.year(),
-                libraryName,
-                libraryName,
-                videoExtension,
-                selected.fileIndex(),
-                subtitles);
+        return subtitles;
     }
 }

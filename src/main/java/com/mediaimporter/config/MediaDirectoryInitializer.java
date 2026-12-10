@@ -33,6 +33,7 @@ public class MediaDirectoryInitializer implements ApplicationRunner {
         directories.put("incomplete downloads", media.incompleteDir());
         directories.put("completed downloads", media.completedDir());
         directories.put("movie library", media.moviesDir());
+        directories.put("TV library", media.showsDir());
 
         for (Map.Entry<String, Path> entry : directories.entrySet()) {
             Path path = entry.getValue().toAbsolutePath().normalize();
@@ -46,6 +47,7 @@ public class MediaDirectoryInitializer implements ApplicationRunner {
         Path incomplete = media.incompleteDir().toAbsolutePath().normalize();
         Path completed = media.completedDir().toAbsolutePath().normalize();
         Path movies = media.moviesDir().toAbsolutePath().normalize();
+        Path shows = media.showsDir().toAbsolutePath().normalize();
 
         if (incomplete.equals(completed) || completed.equals(movies) || incomplete.equals(movies)) {
             throw new IllegalStateException(
@@ -54,6 +56,13 @@ public class MediaDirectoryInitializer implements ApplicationRunner {
         if (isAncestor(completed, movies) || isAncestor(movies, completed)) {
             throw new IllegalStateException(
                     "The movie library must not contain, or be contained by, the completed downloads directory");
+        }
+        for (Path other : java.util.List.of(incomplete, completed, movies)) {
+            Path realOther = other.toRealPath();
+            Path realShows = shows.toRealPath();
+            if (realShows.startsWith(realOther) || realOther.startsWith(realShows)) {
+                throw new IllegalStateException("The TV library must be separate from downloads and movies");
+            }
         }
 
         FileStore completedStore = Files.getFileStore(completed);

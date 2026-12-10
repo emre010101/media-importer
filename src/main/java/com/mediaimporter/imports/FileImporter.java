@@ -14,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -26,7 +27,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 /**
@@ -51,32 +54,9 @@ public class FileImporter {
     public ImportResult importPlan(Job job, MediaPlan plan, List<JobFileInfo> files) throws IOException {
         Path completed = properties.media().completedDir().toAbsolutePath().normalize();
         Path movies = properties.media().moviesDir().toAbsolutePath().normalize();
-
-        JobFileInfo selected = files.stream()
-                .filter(file -> file.fileIndex() == plan.selectedFileIndex())
-                .findFirst()
-                .orElseThrow(() -> new ImportConflictException("Selected video file is no longer known"));
-        if (!selected.wanted() || !MediaNamingSupport.isVideo(selected.path())) {
-            throw new ImportConflictException("Selected file is not a wanted video file");
-        }
-
         Path targetDirectory = PathSafety.resolveWithin(movies, plan.directoryName());
         Path targetVideo = safeTarget(targetDirectory, plan.videoName());
-        List<PlannedCopy> copies = new ArrayList<>();
-        copies.add(new PlannedCopy(selected, targetVideo));
-
-        for (MediaPlan.SubtitleTarget subtitle : plan.subtitles()) {
-            JobFileInfo source = files.stream()
-                    .filter(file -> file.fileIndex() == subtitle.fileIndex())
-                    .findFirst()
-                    .orElseThrow(() -> new ImportConflictException(
-                            "Subtitle file index " + subtitle.fileIndex() + " is no longer known"));
-            Path target = safeTarget(targetDirectory, plan.subtitleName(subtitle));
-            if (copies.stream().anyMatch(copy -> copy.target().toString().equalsIgnoreCase(target.toString()))) {
-                throw new ImportConflictException("Multiple torrent files map to the same library file");
-            }
-            copies.add(new PlannedCopy(source, target));
-        }
+        List<PlannedCopy> copies = plannedCopies(plan, files, targetDirectory);
 
         checkTarget(targetDirectory);
         long required = copies.stream().mapToLong(copy -> copy.source().size()).sum();
@@ -95,7 +75,7 @@ public class FileImporter {
         try {
             Files.createDirectory(stagingDirectory);
             for (PlannedCopy copy : copies) {
-                copyVerified(completed, copy, stagingDirectory);
+                copyVerified(completed, copy, safeTarget(stagingDirectory, copy.target().getFileName().toString()));
             }
             Path owner = stagingDirectory.resolve(LibraryOwnership.MARKER);
             Files.writeString(owner, job.id());
@@ -123,7 +103,121 @@ public class FileImporter {
         return new ImportResult(targetVideo.toString(), targetDirectory.toString(), required);
     }
 
-    private void copyVerified(Path completed, PlannedCopy copy, Path stagingDirectory) throws IOException {
+    public String importEpisodes(Job job, List<MediaPlan> plans, List<JobFileInfo> files) throws IOException {
+        Path shows = properties.media().showsDir().toAbsolutePath().normalize();
+        Path staging = episodeStaging(job);
+        Path ready = staging.resolve("ready");
+        boolean staged = Files.isRegularFile(ready, LinkOption.NOFOLLOW_LINKS);
+        List<PlannedCopy> copies = new ArrayList<>();
+        var targetNames = new HashSet<String>();
+        for (MediaPlan plan : plans) {
+            Path directory = PathSafety.resolveWithin(shows, plan.directoryName());
+            List<PlannedCopy> episode = plannedCopies(plan, files, directory);
+            // Link sidecars before the video becomes visible to a library scan.
+            copies.addAll(episode.subList(1, episode.size()));
+            copies.add(episode.getFirst());
+        }
+
+        for (int i = 0; i < copies.size(); i++) {
+            PlannedCopy copy = copies.get(i);
+            Path target = PathSafety.resolveWithin(shows, shows.relativize(copy.target()).toString());
+            if (!targetNames.add(target.toString().toLowerCase(Locale.ROOT))) {
+                throw new ImportConflictException("Multiple torrent files map to the same TV library path");
+            }
+            if (!Files.notExists(target, LinkOption.NOFOLLOW_LINKS)
+                    && (!staged || !isPublishedCopy(stagedEpisodeFile(staging, i), target))) {
+                throw new ImportConflictException("TV library file already exists: " + target.getFileName());
+            }
+        }
+
+        String manifest = copies.stream()
+                .map(copy -> copy.source().fileIndex() + ":" + copy.source().size() + ":" + shows.relativize(copy.target()))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        if (staged) {
+            if (!Files.readString(ready).equals(manifest)) {
+                throw new ImportConflictException("An interrupted TV import must resume with the original episode selection");
+            }
+        } else {
+            checkFreeSpace(shows, copies.stream().mapToLong(copy -> copy.source().size()).sum());
+            deleteQuietly(staging);
+            Files.createDirectories(staging);
+            Path completed = properties.media().completedDir().toAbsolutePath().normalize();
+            for (int i = 0; i < copies.size(); i++) {
+                copyVerified(completed, copies.get(i), stagedEpisodeFile(staging, i));
+            }
+            Path temporary = Files.writeString(staging.resolve("manifest"), manifest);
+            forceToDisk(temporary);
+            Files.move(temporary, ready, StandardCopyOption.ATOMIC_MOVE);
+        }
+
+        for (int i = 0; i < copies.size(); i++) {
+            PlannedCopy copy = copies.get(i);
+            Path target = PathSafety.resolveWithin(shows, shows.relativize(copy.target()).toString());
+            Path verified = stagedEpisodeFile(staging, i);
+            if (!Files.isRegularFile(verified, LinkOption.NOFOLLOW_LINKS) || Files.size(verified) != copy.source().size()) {
+                throw new ImportConflictException("A verified TV staging file is missing or changed");
+            }
+            Files.createDirectories(target.getParent());
+            try {
+                // A hard link exposes a complete file and atomically refuses existing names.
+                Files.createLink(target, verified);
+            } catch (FileAlreadyExistsException e) {
+                if (!isPublishedCopy(verified, target)) {
+                    throw new ImportConflictException("TV library file already exists: " + target.getFileName());
+                }
+            } catch (UnsupportedOperationException e) {
+                throw new ImportConflictException("The TV library filesystem must support hard links");
+            }
+        }
+
+        MediaPlan first = plans.getFirst();
+        return shows.resolve(first.directoryName()).resolve(first.videoName()).toString();
+    }
+
+    public void clearEpisodeStaging(Job job) {
+        deleteQuietly(episodeStaging(job));
+    }
+
+    private Path episodeStaging(Job job) {
+        Path incoming = PathSafety.resolveWithin(properties.media().showsDir(), INCOMING);
+        return PathSafety.resolveWithin(incoming, job.id());
+    }
+
+    private static Path stagedEpisodeFile(Path staging, int index) {
+        return PathSafety.resolveWithin(staging, Integer.toString(index));
+    }
+
+    private static boolean isPublishedCopy(Path verified, Path target) throws IOException {
+        return Files.isRegularFile(verified, LinkOption.NOFOLLOW_LINKS)
+                && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && Files.isSameFile(verified, target);
+    }
+
+    private static List<PlannedCopy> plannedCopies(MediaPlan plan, List<JobFileInfo> files, Path targetDirectory) {
+        JobFileInfo selected = files.stream()
+                .filter(file -> file.fileIndex() == plan.selectedFileIndex())
+                .findFirst()
+                .orElseThrow(() -> new ImportConflictException("Selected video file is no longer known"));
+        if (!selected.wanted() || !MediaNamingSupport.isVideo(selected.path())) {
+            throw new ImportConflictException("Selected file is not a wanted video file");
+        }
+        List<PlannedCopy> copies = new ArrayList<>();
+        copies.add(new PlannedCopy(selected, safeTarget(targetDirectory, plan.videoName())));
+        for (MediaPlan.SubtitleTarget subtitle : plan.subtitles()) {
+            JobFileInfo source = files.stream()
+                    .filter(file -> file.fileIndex() == subtitle.fileIndex())
+                    .findFirst()
+                    .orElseThrow(() -> new ImportConflictException(
+                            "Subtitle file index " + subtitle.fileIndex() + " is no longer known"));
+            Path target = safeTarget(targetDirectory, plan.subtitleName(subtitle));
+            if (copies.stream().anyMatch(copy -> copy.target().toString().equalsIgnoreCase(target.toString()))) {
+                throw new ImportConflictException("Multiple torrent files map to the same library file");
+            }
+            copies.add(new PlannedCopy(source, target));
+        }
+        return copies;
+    }
+
+    private void copyVerified(Path completed, PlannedCopy copy, Path destination) throws IOException {
         JobFileInfo sourceInfo = copy.source();
         Path source = resolveSource(completed, sourceInfo.path());
         if (Files.isSymbolicLink(source)) {
@@ -140,10 +234,6 @@ public class FileImporter {
             throw new ImportConflictException("Downloaded file is empty: " + sourceInfo.path());
         }
 
-        Path destination = stagingDirectory.resolve(copy.target().getFileName()).normalize();
-        if (!destination.getParent().equals(stagingDirectory)) {
-            throw new ImportConflictException("Staged file escaped the import directory");
-        }
         Path temporary = destination.resolveSibling(destination.getFileName() + ".part-" + UUID.randomUUID());
         try {
             Files.copy(source, temporary, StandardCopyOption.COPY_ATTRIBUTES);
@@ -171,7 +261,7 @@ public class FileImporter {
         long usable = Files.getFileStore(movies).getUsableSpace();
         if (usable < minimum || usable - minimum < required) {
             throw new ImportConflictException(
-                    "Not enough free space in the movie library for a safe copy-and-verify import");
+                    "Not enough free space in the library for a safe copy-and-verify import");
         }
     }
 

@@ -149,7 +149,12 @@ test('confirms movie deletion and re-downloads from saved torrents on mobile', a
     const url = new URL(request.url());
     switch (url.pathname) {
       case '/api/v1/jobs/job-1/movie':
+        if (request.method() === 'GET') {
+          await route.fulfill({ json: { jobIds: [movie.id] } });
+          return;
+        }
         expect(request.method()).toBe('DELETE');
+        expect(url.searchParams.get('expectedJobs')).toBe('1');
         deleted = true;
         await route.fulfill({ json: saved });
         return;
@@ -197,4 +202,106 @@ test('confirms movie deletion and re-downloads from saved torrents on mobile', a
   await page.getByRole('button', { name: 'Download again' }).click();
   await expect(page.getByRole('heading', { name: 'Downloads', exact: true })).toBeVisible();
   await expect(page.getByTestId('job-job-2')).toContainText('The Matrix');
+});
+
+test('confirms both imports before deleting one shared movie file', async ({ page }) => {
+  const first = {
+    ...job,
+    status: 'COMPLETED',
+    libraryPath: '/media/movies/The Matrix (1999)/The Matrix (1999).mkv',
+  };
+  const second = { ...first, id: 'job-2' };
+  let deleted = false;
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    switch (url.pathname) {
+      case '/api/v1/jobs/job-1/movie':
+        if (request.method() === 'GET') {
+          await route.fulfill({ json: { jobIds: [first.id, second.id] } });
+          return;
+        }
+        expect(request.method()).toBe('DELETE');
+        expect(url.searchParams.get('expectedJobs')).toBe('2');
+        deleted = true;
+        await route.fulfill({ json: first });
+        return;
+      case '/api/v1/jobs': {
+        const saved = url.searchParams.get('movieDeleted') === 'true';
+        const content = saved === deleted ? [first, second] : [];
+        await route.fulfill({ json: { content, totalElements: content.length, totalPages: +!!content.length } });
+        return;
+      }
+      case '/api/v1/status':
+        await route.fulfill({ json: system });
+        return;
+      case '/api/v1/jellyfin/status':
+        await route.fulfill({ json: jellyfinDisabled });
+        return;
+      default:
+        await route.fulfill({ status: 404 });
+    }
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete movie' }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('2 imports share this movie file.');
+  expect(deleted).toBe(false);
+  await dialog.getByRole('button', { name: 'Delete both' }).click();
+  await expect(page.getByText('No imported movies yet')).toBeVisible();
+  await page.getByRole('button', { name: 'Saved torrents', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Download again' })).toHaveCount(2);
+});
+
+test('recovers from an outage and queues and lists TV imports in Shows', async ({ page }) => {
+  let online = false;
+  let submitted: { mediaType?: string } | undefined;
+  const tvJob = {
+    ...job,
+    id: 'tv-1',
+    title: 'Example Show',
+    mediaType: 'TV',
+    status: 'COMPLETED',
+    libraryPath: '/media/shows/Example Show/Season 01/Example Show S01E01.mkv',
+  };
+  await page.route('**/api/v1/**', async (route) => {
+    if (!online) {
+      await route.fulfill({ status: 502, body: 'Bad Gateway' });
+      return;
+    }
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.pathname === '/api/v1/status') await route.fulfill({ json: system });
+    else if (url.pathname === '/api/v1/jellyfin/status') await route.fulfill({ json: jellyfinDisabled });
+    else if (url.pathname === '/api/v1/jobs/tv-1') await route.fulfill({ json: tvJob });
+    else if (url.pathname === '/api/v1/jobs' && request.method() === 'POST') {
+      submitted = request.postDataJSON();
+      await route.fulfill({ status: 202, json: { ...tvJob, status: 'QUEUED' } });
+    } else if (url.pathname === '/api/v1/jobs' && url.searchParams.get('mediaType') === 'TV') {
+      expect(url.searchParams.get('status')).toBe('COMPLETED');
+      const content = submitted ? [tvJob] : [];
+      await route.fulfill({ json: { content, totalPages: content.length, totalElements: content.length } });
+    } else await route.fulfill({ json: { content: [], totalPages: 0, totalElements: 0 } });
+  });
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toHaveText(/Media Importer is offline/);
+  online = true;
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText('System online')).toBeVisible();
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'Shows', exact: true }).click();
+  await expect(page.getByText('No imported shows yet')).toBeVisible();
+  await page.getByRole('button', { name: 'Add TV download' }).click();
+  await expect(page.getByLabel('Media type')).toHaveValue('tv');
+  await page.getByLabel('Source').fill('magnet:?xt=urn:btih:example');
+  await page.getByRole('button', { name: 'Queue download' }).click();
+  await expect.poll(() => submitted?.mediaType).toBe('TV');
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  const shows = page.getByRole('region', { name: 'Imported shows' });
+  await expect(shows.getByRole('heading', { name: 'Example Show' })).toBeVisible();
+  await expect(shows.getByRole('button', { name: 'Delete movie' })).toHaveCount(0);
+  await shows.getByRole('button', { name: 'View import' }).click();
+  await expect(page.getByTestId('job-tv-1')).toContainText('Example Show');
 });

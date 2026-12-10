@@ -9,6 +9,7 @@ data/
 README.md
 docs/
 cli/
+web/
 compose*.yaml
 Dockerfile
 .dockerignore

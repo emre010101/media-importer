@@ -13,21 +13,25 @@ import com.mediaimporter.job.JobStatus;
 import com.mediaimporter.media.MediaPlan;
 import com.mediaimporter.media.MediaPlanner;
 import com.mediaimporter.media.MediaPlanningException;
+import com.mediaimporter.media.MediaType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -53,48 +57,61 @@ public class MovieLibraryService {
         this.movies = properties.media().moviesDir().toAbsolutePath().normalize();
     }
 
-    public synchronized Job deleteMovie(String id) {
-        Job job = jobs.get(id);
-        if (job.status() != JobStatus.COMPLETED || job.libraryPath() == null) {
-            throw ApiException.conflict("Only a completed job with a library path can be deleted");
+    public synchronized List<String> previewDeletion(String id) {
+        Job job = completedMovie(id);
+        if (job.movieDeletedAt() != null) {
+            return List.of();
         }
+        try {
+            return deletionFor(job).group().stream().map(Job::id).toList();
+        } catch (IllegalArgumentException e) {
+            throw ApiException.conflict("The imported movie path could not be verified");
+        } catch (IOException e) {
+            throw deletionIo(id, e);
+        }
+    }
+
+    public synchronized Job deleteMovie(String id, int expectedJobs) {
+        Job job = completedMovie(id);
         if (job.movieDeletedAt() != null) {
             return job;
         }
 
         try {
-            Path video = storedVideo(job);
+            Deletion deletion = deletionFor(job);
+            if (deletion.group().size() != expectedJobs) {
+                throw new ApiException(HttpStatus.CONFLICT, "MOVIE_DELETION_CHANGED",
+                        "%d imports share this movie. Review the deletion again before confirming."
+                                .formatted(deletion.group().size()));
+            }
             if (!directoryExists(movies)) {
                 throw new IOException("Library root is missing");
             }
-            Path trash = PathSafety.resolveWithin(movies, TRASH);
-            Path staged = PathSafety.resolveWithin(trash, job.id());
-            boolean stagedExists = directoryExists(staged);
-            if (!stagedExists) {
+            Path video = deletion.video();
+            Job owner = deletion.stagedOwner();
+            if (owner == null) {
                 PathSafety.resolveWithin(movies, movies.relativize(video).toString());
-            }
-            if (stagedExists || directoryExists(video.getParent())) {
-                Map<String, Long> expected = expectedFiles(job, video);
-                if (!stagedExists) {
-                    inspect(video.getParent(), job, expected, false);
-                    if (!directoryExists(trash)) {
-                        Files.createDirectory(trash);
+                if (directoryExists(video.getParent())) {
+                    owner = verifiedOwner(deletion);
+                    if (!directoryExists(deletion.trash())) {
+                        Files.createDirectory(deletion.trash());
                     }
-                    Files.move(video.getParent(), staged, StandardCopyOption.ATOMIC_MOVE);
-                    stagedExists = true;
+                    writeMembership(deletion.trash(), owner, deletion.group());
+                    Files.move(video.getParent(), stagedPath(deletion.trash(), owner), StandardCopyOption.ATOMIC_MOVE);
                 }
-
-                // Keep the staging directory until the database commits. A retry can
-                // then finish the old deletion even if another movie now uses the path.
-                for (String name : inspect(staged, job, expected, true)) {
+            }
+            Path staged = owner == null ? null : stagedPath(deletion.trash(), owner);
+            if (staged != null) {
+                for (String name : inspect(staged, owner, expectedFiles(owner, video))) {
                     Files.deleteIfExists(staged.resolve(name));
                 }
                 Files.deleteIfExists(staged.resolve(LibraryOwnership.MARKER));
             }
 
-            Job deleted = jobs.markMovieDeleted(job);
-            if (stagedExists) {
-                removeEmptyStaging(staged);
+            Job deleted = jobs.markMoviesDeleted(deletion.group()).stream()
+                    .filter(imported -> imported.id().equals(id)).findFirst().orElseThrow();
+            if (staged != null) {
+                removeEmptyStaging(staged, membershipPath(deletion.trash(), owner));
             }
             notifyLibraryChanged();
             return deleted;
@@ -103,9 +120,88 @@ public class MovieLibraryService {
         } catch (AtomicMoveNotSupportedException e) {
             throw ApiException.conflict("The library filesystem does not support a safe movie deletion");
         } catch (IOException e) {
-            log.warn("Could not finish movie deletion for job {} ({})", id, e.getClass().getSimpleName());
-            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "MOVIE_DELETE_IO",
-                    "Could not delete the movie. Check library access and retry the deletion.");
+            throw deletionIo(id, e);
+        }
+    }
+
+    private Job completedMovie(String id) {
+        Job job = jobs.get(id);
+        if (job.mediaType() != MediaType.MOVIE || job.status() != JobStatus.COMPLETED || job.libraryPath() == null) {
+            throw ApiException.conflict("Only a completed job with a library path can be deleted");
+        }
+        return job;
+    }
+
+    private Deletion deletionFor(Job requested) throws IOException {
+        Path video = storedVideo(requested);
+        Path trash = PathSafety.resolveWithin(movies, TRASH);
+        List<Job> referencing = repository.findImportedMoviesAt(requested.libraryPath());
+        for (Job job : referencing) {
+            if (!directoryExists(stagedPath(trash, job))) {
+                continue;
+            }
+            Path membersFile = membershipPath(trash, job);
+            var members = new HashSet<>(Files.notExists(membersFile, LinkOption.NOFOLLOW_LINKS)
+                    ? List.of(job.id()) : Files.readAllLines(membersFile));
+            if (!members.contains(requested.id())) {
+                throw ApiException.conflict("Finish the earlier deletion for this movie path first");
+            }
+            List<Job> stagedGroup = referencing.stream().filter(imported -> members.contains(imported.id())).toList();
+            if (!members.contains(job.id()) || stagedGroup.size() != members.size()) {
+                throw ApiException.conflict("The staged movie deletion does not match the recorded imports");
+            }
+            // A newer movie can occupy the same live path after the atomic move.
+            return new Deletion(video, trash, stagedGroup, job);
+        }
+        return new Deletion(video, trash, referencing, null);
+    }
+
+    private Job verifiedOwner(Deletion deletion) throws IOException {
+        Path directory = deletion.video().getParent();
+        if (!Files.notExists(directory.resolve(LibraryOwnership.MARKER), LinkOption.NOFOLLOW_LINKS)) {
+            for (Job job : deletion.group()) {
+                if (LibraryOwnership.belongsTo(directory, job.id())) {
+                    inspect(directory, job, expectedFiles(job, deletion.video()));
+                    return job;
+                }
+            }
+            throw ApiException.conflict("The movie folder belongs to a different import");
+        }
+
+        // Legacy imports have no marker. Require the complete set of present files
+        // to match a single recorded import rather than combining multiple plans.
+        for (Job job : deletion.group()) {
+            try {
+                inspect(directory, job, expectedFiles(job, deletion.video()));
+                return job;
+            } catch (ApiException | MediaPlanningException e) {
+                if (deletion.group().size() == 1) {
+                    throw e;
+                }
+            }
+        }
+        throw ApiException.conflict("The movie folder contains files that differ from every recorded import");
+    }
+
+    private static Path stagedPath(Path trash, Job job) {
+        return PathSafety.resolveWithin(trash, job.id());
+    }
+
+    private static Path membershipPath(Path trash, Job job) {
+        return PathSafety.resolveWithin(trash, job.id() + ".jobs");
+    }
+
+    private static void writeMembership(Path trash, Job owner, List<Job> group) throws IOException {
+        Path journal = membershipPath(trash, owner);
+        Path temporary = Files.createTempFile(trash, ".movie-deletion-", ".tmp");
+        try {
+            Files.write(temporary, group.stream().map(Job::id).toList());
+            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.WRITE)) {
+                channel.force(true);
+            }
+            Files.move(temporary, journal, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
         }
     }
 
@@ -140,15 +236,13 @@ public class MovieLibraryService {
         return expected;
     }
 
-    private List<String> inspect(Path directory, Job job, Map<String, Long> expected, boolean staged)
+    private List<String> inspect(Path directory, Job job, Map<String, Long> expected)
             throws IOException {
         Path owner = directory.resolve(LibraryOwnership.MARKER);
         if (!Files.notExists(owner, LinkOption.NOFOLLOW_LINKS)) {
             if (!LibraryOwnership.belongsTo(directory, job.id())) {
                 throw ApiException.conflict("The movie folder belongs to a different import");
             }
-        } else if (!staged && repository.hasOtherLibraryOwner(job)) {
-            throw ApiException.conflict("More than one import refers to this movie folder");
         }
 
         List<String> removable = new ArrayList<>();
@@ -183,12 +277,22 @@ public class MovieLibraryService {
         }
     }
 
-    private void removeEmptyStaging(Path staged) {
+    private void removeEmptyStaging(Path staged, Path journal) {
         try {
             Files.deleteIfExists(staged);
+            Files.deleteIfExists(journal);
         } catch (IOException e) {
             log.debug("Could not remove empty movie staging directory");
         }
+    }
+
+    private static ApiException deletionIo(String id, IOException e) {
+        log.warn("Could not finish movie deletion for job {} ({})", id, e.getClass().getSimpleName());
+        return new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "MOVIE_DELETE_IO",
+                "Could not access the movie for deletion. Check library access and retry.");
+    }
+
+    private record Deletion(Path video, Path trash, List<Job> group, Job stagedOwner) {
     }
 
     private void notifyLibraryChanged() {

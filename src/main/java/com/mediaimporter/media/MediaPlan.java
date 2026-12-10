@@ -12,7 +12,7 @@ import java.util.List;
  */
 public record MediaPlan(
         String title,
-        int year,
+        Integer year,
         String directoryName,
         String fileNameBase,
         String videoExtension,
