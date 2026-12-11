@@ -1,6 +1,8 @@
 package com.mediaimporter;
 
 import com.mediaimporter.api.JobController;
+import com.mediaimporter.catalog.CatalogMetadata;
+import com.mediaimporter.catalog.CatalogService;
 import com.mediaimporter.common.ApiException;
 import com.mediaimporter.imports.FileImporter;
 import com.mediaimporter.imports.ImportCoordinator;
@@ -29,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -45,6 +48,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
         properties = {
                 "app.scheduler.enabled=false",
                 "app.transmission.configure-session=false",
+                "TMDB_READ_TOKEN=",
+                "OMDB_API_KEY=",
+                "PROWLARR_BASE_URL=",
+                "PROWLARR_API_KEY=",
                 "spring.main.banner-mode=off",
                 "logging.level.root=WARN"
         })
@@ -65,6 +72,9 @@ class ApplicationContextTest {
 
     @Autowired
     private JobService jobs;
+
+    @Autowired
+    private CatalogService catalog;
 
     @Autowired
     private SystemStatusService status;
@@ -119,6 +129,14 @@ class ApplicationContextTest {
         var plan = planner.plan(job.torrentName(), movieFiles, "Feature", 2020, 0);
         importer.importPlan(job, plan, movieFiles);
         jobs.complete(job, movie.toString());
+        String catalogId = catalog.ownerOf(job.id());
+        var metadata = new CatalogMetadata(MediaType.MOVIE, "Feature", 2020, 1001, "tt1111111",
+                "A saved overview", List.of("Drama"), List.of(18), 106, "example.jpg",
+                "abcdefghijk", new CatalogMetadata.Rating(8, 40L, "TMDB"), null);
+        catalog.saveMetadata(metadata, catalogId, false);
+        catalog.addViewing(catalogId, LocalDate.of(2026, 12, 1), "Cinema");
+        catalog.journal(catalogId, new CatalogService.Journal(true, true, false, 8.5, "A private note"));
+        assertTrue(catalog.detail(catalogId).title().available());
         assertTrue(Files.isRegularFile(movie.resolveSibling("Feature (2020).en.srt")));
 
         assertThrows(ApiException.class, () -> api.redownload(job.id()));
@@ -131,6 +149,13 @@ class ApplicationContextTest {
         assertEquals(0, api.list(null, "Feature", false, null, 0, 20).totalElements());
         assertEquals(job.id(), api.list(null, "Feature", true, null, 0, 20).content().getFirst().id());
         assertEquals("imported movie deleted", jobs.events(job.id()).getLast().reason());
+        var retained = catalog.detail(catalogId);
+        assertFalse(retained.title().available());
+        assertEquals(metadata, retained.title().item().metadata());
+        assertEquals("A private note", retained.title().item().notes());
+        assertEquals("Cinema", retained.viewings().getFirst().platform());
+        assertTrue(retained.downloads().getFirst().reusable());
+        assertFalse(retained.downloads().getFirst().job().source().contains("tracker.test"));
 
         var response = api.redownload(job.id());
         assertEquals(202, response.getStatusCode().value());
@@ -138,11 +163,39 @@ class ApplicationContextTest {
         assertNotNull(queued);
         assertNotEquals(job.id(), queued.id());
         assertEquals(source, jobs.get(queued.id()).source());
+        assertEquals(catalogId, catalog.ownerOf(queued.id()));
         assertFalse(queued.source().contains("tracker.test"));
         assertEquals(0, queued.selectedFileIndex());
         assertEquals(2020, queued.year());
         assertEquals(JobStatus.QUEUED, queued.status());
         assertThrows(ApiException.class, () -> api.redownload(job.id()));
+    }
+
+    @Test
+    void logsAStandaloneCinemaViewingWithProvidersDisabled() throws Exception {
+        try (HttpClient http = HttpClient.newHttpClient()) {
+            var capabilities = http.send(request("/api/v1/catalog/capabilities").build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, capabilities.statusCode());
+            assertTrue(capabilities.body().contains("\"tmdb\":false"));
+            var result = http.send(request("/api/v1/catalog").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("""
+                            {"title":"Cinema Only","mediaType":"TV","year":null}
+                            """)).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(201, result.statusCode());
+            var item = catalog.list("Cinema Only", MediaType.TV, 0, 10).content().getFirst().item();
+            catalog.markWatched(item.id());
+            catalog.markWatched(item.id());
+            catalog.addViewing(item.id(), LocalDate.of(2026, 12, 4), "Streaming");
+            catalog.journal(item.id(), new CatalogService.Journal(true, true, true, 0.0, "My notes"));
+            assertEquals(0.0, catalog.get(item.id()).personalRating());
+            catalog.journal(item.id(), new CatalogService.Journal(true, true, true, null, null));
+            var details = catalog.detail(item.id());
+            assertTrue(details.title().item().watched());
+            assertEquals(2, details.viewings().size());
+            assertTrue(details.downloads().isEmpty());
+            assertNull(details.title().item().personalRating());
+            assertNull(details.title().item().notes());
+        }
     }
 
     @Test

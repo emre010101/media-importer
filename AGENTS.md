@@ -25,6 +25,7 @@ Primary goals, in order:
 ```text
 src/main/java/com/mediaimporter/
 ├── api/           REST controllers, request/response DTOs
+├── catalog/       personal journal, import links, optional metadata and torrent search
 ├── common/        errors, pagination, path safety, redaction
 ├── config/        configuration properties, datasource, startup checks
 ├── download/      queued submission + transmission polling
@@ -119,6 +120,12 @@ that directory in the Docker build context (`.dockerignore` must not exclude
   released migrations unchanged.
 - Keep transactions short. Scheduled coordinators call small service methods
   rather than holding a transaction across RPC or file I/O.
+- Keep personal catalog data independent of import files and Transmission.
+  Verify provider identifiers before deduplicating titles. Treat title and
+  year matches as review hints and link completed imports idempotently.
+- Keep metadata and torrent searches on demand with backend-only credentials.
+  Queue a provider result only through an explicit server-resolved selection
+  and the existing job workflow. Keep ordinary torrent URL rules unchanged.
 
 ## Frontend conventions (`web/`)
 

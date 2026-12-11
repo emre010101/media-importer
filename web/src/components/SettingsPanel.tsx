@@ -83,6 +83,16 @@ export function SettingsPanel({ system, jellyfin }: Props) {
           </li>
         </ul>
       </div>
+      <div className="card space-y-3">
+        <h3 className="text-sm font-semibold">Credits</h3>
+        <a href="https://www.themoviedb.org" target="_blank" rel="noreferrer" className="inline-block">
+          <img src="/tmdb-logo.svg" alt="TMDB" width={56} height={40} loading="lazy" />
+        </a>
+        <p className="text-sm text-muted">This product uses the TMDB API but is not endorsed or certified by TMDB.</p>
+        <p className="text-sm text-muted">IMDb ratings are supplied by <a href="https://www.omdbapi.com/"
+          target="_blank" rel="noreferrer">OMDb</a> under <a href="https://creativecommons.org/licenses/by-nc/4.0/"
+          target="_blank" rel="noreferrer">CC BY-NC 4.0</a>.</p>
+      </div>
     </section>
   );
 }

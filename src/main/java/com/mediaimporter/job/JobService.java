@@ -1,5 +1,6 @@
 package com.mediaimporter.job;
 
+import com.mediaimporter.catalog.CatalogService;
 import com.mediaimporter.common.ApiException;
 import com.mediaimporter.common.PageResponse;
 import com.mediaimporter.common.Redactor;
@@ -37,6 +38,7 @@ public class JobService {
     private final DownloadedFileCleaner cleaner;
     private final AppProperties properties;
     private final Clock clock;
+    private final CatalogService catalog;
 
     public JobService(
             JobRepository jobs,
@@ -46,7 +48,8 @@ public class JobService {
             TransmissionClient transmission,
             DownloadedFileCleaner cleaner,
             AppProperties properties,
-            Clock clock
+            Clock clock,
+            CatalogService catalog
     ) {
         this.jobs = jobs;
         this.events = events;
@@ -56,6 +59,7 @@ public class JobService {
         this.cleaner = cleaner;
         this.properties = properties;
         this.clock = clock;
+        this.catalog = catalog;
     }
 
     @Transactional
@@ -65,8 +69,8 @@ public class JobService {
 
     @Transactional
     public Job create(String rawSource, String title, Integer year, MediaType mediaType) {
-        return queue(rawSource, title, year, null,
-                mediaType == null ? MediaType.MOVIE : mediaType, "job created");
+        return queue(sourceValidator.validate(rawSource), title, year, null,
+                mediaType == null ? MediaType.MOVIE : mediaType, "job created", null);
     }
 
     @Transactional
@@ -74,16 +78,43 @@ public class JobService {
         if (previous.status() != JobStatus.COMPLETED || previous.movieDeletedAt() == null) {
             throw ApiException.conflict("Delete the imported movie before downloading it again");
         }
+        return requeue(previous, catalog.ownerOf(previous.id()));
+    }
+
+    @Transactional
+    public Job queueCatalogSource(String catalogId, String previousId) {
+        Job previous = get(previousId);
+        if (!catalogId.equals(catalog.ownerOf(previousId)) || !catalog.canReuse(previous)) {
+            throw ApiException.conflict("This download is not a reusable source for the catalog title");
+        }
+        return requeue(previous, catalogId);
+    }
+
+    @Transactional
+    public Job createFromCatalog(String catalogId, SourceInfo source) {
+        var item = catalog.get(catalogId);
+        // Catalogs can describe releases outside the importer's filename-year range.
+        Integer year = item.year();
+        if (year != null && (year < 1888 || year > 2100)) year = null;
+        String title = item.title();
+        if (title.length() > 150) title = title.substring(0, title.offsetByCodePoints(0,
+                Math.min(75, title.codePointCount(0, title.length())))).strip();
+        return queue(source, title, year, null, item.mediaType(), "catalog download requested", catalogId);
+    }
+
+    private Job requeue(Job previous, String catalogId) {
         // A URL may now serve a different torrent. Only reuse the index for a magnet.
         Integer selection = previous.sourceType() == SourceType.MAGNET ? previous.selectedFileIndex() : null;
         String title = previous.resolvedTitle() != null ? previous.resolvedTitle() : previous.titleHint();
-        return queue(previous.source(), title, previous.resolvedYear(), selection, previous.mediaType(),
-                "re-download of job " + previous.id());
+        SourceInfo source = previous.sourceType() == SourceType.PROWLARR
+                ? new SourceInfo(previous.source(), SourceType.PROWLARR, previous.sourceRedacted(), null)
+                : sourceValidator.validate(previous.source());
+        return queue(source, title, previous.resolvedYear(), selection, previous.mediaType(),
+                "re-download of job " + previous.id(), catalogId);
     }
 
-    private Job queue(String rawSource, String title, Integer year, Integer selection, MediaType mediaType,
-                      String event) {
-        SourceInfo source = sourceValidator.validate(rawSource);
+    private Job queue(SourceInfo source, String title, Integer year, Integer selection, MediaType mediaType,
+                      String event, String catalogId) {
         String normalisedTitle = normaliseTitle(title);
         validateYear(year);
 
@@ -134,6 +165,7 @@ public class JobService {
             throw ApiException.conflict("This torrent is already tracked by another job");
         }
         events.append(job.id(), null, JobStatus.QUEUED, event, now);
+        if (catalogId != null) catalog.linkJob(job, catalogId);
         return job;
     }
 
@@ -310,6 +342,7 @@ public class JobService {
         Job completed = job.withCompleted(libraryPath, now);
         Job saved = persist(completed);
         events.append(job.id(), job.status(), JobStatus.COMPLETED, "imported into library", now);
+        catalog.linkCompleted(saved);
         return saved;
     }
 

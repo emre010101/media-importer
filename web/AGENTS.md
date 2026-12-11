@@ -12,6 +12,10 @@
 - Use dashboard theme tokens from `src/styles/global.css` for new surfaces,
   text, and controls. Check the narrow viewport and both themes when changing
   shared layout.
+- Use verified metadata from the backend for Discover and the personal
+  Catalog. Preserve the active search when opening and closing details. Keep
+  poster URLs same-origin and send only a backend-issued selection ID when
+  queueing a Prowlarr release.
 - Use a Node version supported by `package.json`. The production build uses
   the current Node 22 Alpine image.
 - Run `npm run test`, `npm run build`, and `npm run test:e2e` for changes to

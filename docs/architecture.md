@@ -23,7 +23,7 @@ flowchart LR
             APP["media-importer<br/>Spring Boot 4.2 / Java 25"]
             TR["Transmission 4.1"]
         end
-        DB[("SQLite<br/>jobs / events / files")]
+        DB[("SQLite<br/>jobs / events / files / catalog")]
         MEDIA[("Media root<br/>downloads + movies")]
     end
     WEB -->|"/api/* proxy"| APP
@@ -40,6 +40,27 @@ Compose publishes the API only on `127.0.0.1:${APP_PORT}`. Transmission RPC
 port `9091` is reachable only inside the Compose network; peer port `51413`
 (TCP/UDP) is published for BitTorrent traffic. The optional `web` and
 `jellyfin` profiles bind to `127.0.0.1` by default.
+
+### Personal catalog
+
+V5 adds catalog identity, an optional provider snapshot, viewing history, and
+separate job and library-location links. The startup backfill groups reliable
+completed imports by their stored movie file or show folder under the configured
+library root. A completion links to the catalog in the same database transaction
+as its job event. File deletion updates the affected jobs and keeps the catalog
+links. Availability comes from the current filesystem and movie deletion state.
+
+Verified TMDB and IMDb IDs are unique per media type. Similar titles and
+compatible release years are review hints. A user can select metadata for an
+existing entry or explicitly transfer downloads from an unverified match while
+keeping each entry's journal. The saved source belongs to the job.
+
+TMDB, OMDb, and Prowlarr requests run on demand with response size caps and
+deadlines. The backend holds Prowlarr selection IDs for ten minutes. A valid
+selection links an existing or newly created catalog item to a new queued job
+in one transaction. Protected Prowlarr sources use a separate job source type
+that accepts only the configured Prowlarr origin and download route. Ordinary
+torrent URLs and external redirects keep the existing network guard.
 
 ## 2. Media root contract
 

@@ -3,6 +3,8 @@ import { Archive, Film, Library, Tv } from 'lucide-react';
 import {
   api,
   isImporterUnavailable,
+  type CatalogCapabilities,
+  type CatalogTitle,
   type CreateJobInput,
   type Job,
   type JellyfinStatus,
@@ -10,6 +12,9 @@ import {
   type SystemStatus,
 } from '../lib/api';
 import { AddJobForm } from './AddJobForm';
+import { CatalogPanel } from './CatalogPanel';
+import { DiscoverPanel } from './DiscoverPanel';
+import { TorrentPicker, type TorrentTarget } from './TorrentPicker';
 import { JobCard, type JobAction } from './JobCard';
 import { LibraryPanel } from './LibraryPanel';
 import { ImportedLibrary } from './ImportedLibrary';
@@ -24,6 +29,8 @@ const PAGE_TITLES: Record<Page, string> = {
   overview: 'Overview',
   downloads: 'Downloads',
   library: 'Library',
+  catalog: 'Catalog',
+  discover: 'Discover',
   history: 'Job history',
   system: 'System',
   settings: 'Settings',
@@ -47,6 +54,9 @@ const STATUS_OPTIONS = [
 function AppContent() {
   const [hydrated, setHydrated] = useState(false);
   const [page, setPage] = useState<Page>('overview');
+  const [capabilities, setCapabilities] = useState<CatalogCapabilities | null>(null);
+  const [metadataMatch, setMetadataMatch] = useState<CatalogTitle | undefined>();
+  const [torrentTarget, setTorrentTarget] = useState<TorrentTarget | null>(null);
   const [focusedJobId, setFocusedJobId] = useState<string | null>(null);
   const [focusedJob, setFocusedJob] = useState<Job | null>(null);
   const [libraryView, setLibraryView] = useState<'movies' | 'shows' | 'saved' | 'jellyfin'>('movies');
@@ -182,10 +192,29 @@ function AppContent() {
 
   const queued = (job: Job) => {
     setNotice(`Queued ${job.title ?? job.torrentName ?? 'download'}.`);
-    showDownloads(job.id);
+    showDownloads(job.id, job.mediaType ?? 'MOVIE');
     setFocusedJob(job);
     void refreshStatuses();
   };
+
+  useEffect(() => {
+    if (page !== 'catalog' && page !== 'discover') return;
+    const request = new AbortController();
+    api.catalogCapabilities(request.signal).then(setCapabilities).catch(() => {
+      // Action requests surface their own connectivity errors.
+    });
+    return () => request.abort();
+  }, [page]);
+
+  function openDiscover(title?: CatalogTitle) {
+    setMetadataMatch(title);
+    setPage('discover');
+  }
+
+  function closeMetadataMatch() {
+    setMetadataMatch(undefined);
+    setPage('catalog');
+  }
 
   const resolveJob = async (job: Job, input: ResolveJobInput) => {
     setBusyJob(job.id);
@@ -226,7 +255,7 @@ function AppContent() {
     <div className="min-h-screen md:grid md:grid-cols-[15rem_minmax(0,1fr)]" inert={!hydrated}>
       <Sidebar
         page={page}
-        setPage={setPage}
+        setPage={(next) => { setMetadataMatch(undefined); setPage(next); }}
         system={system}
         jellyfin={jellyfin}
         onOpenJellyfin={openJellyfin}
@@ -431,6 +460,18 @@ function AppContent() {
             )}
           </div>
         ) : null}
+
+        <div hidden={page !== 'catalog'}>
+          <CatalogPanel active={page === 'catalog' && !systemUnavailable} capabilities={capabilities}
+            onDiscover={openDiscover} onTorrents={setTorrentTarget} onJob={showDownloads} />
+        </div>
+        <div hidden={page !== 'discover' || Boolean(metadataMatch)}>
+          <DiscoverPanel active={page === 'discover' && !metadataMatch && !systemUnavailable}
+            capabilities={capabilities} onLinked={closeMetadataMatch} onTorrents={setTorrentTarget} />
+        </div>
+        {page === 'discover' && metadataMatch ? <DiscoverPanel key={metadataMatch.id} active={!systemUnavailable}
+          capabilities={capabilities} attachTo={metadataMatch} onLinked={closeMetadataMatch} onTorrents={setTorrentTarget} /> : null}
+        {torrentTarget ? <TorrentPicker target={torrentTarget} onClose={() => setTorrentTarget(null)} onQueued={queued} /> : null}
 
         {page === 'history' ? (
           <HistoryPanel onSelectJob={showDownloads} />

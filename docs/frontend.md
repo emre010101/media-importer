@@ -24,6 +24,10 @@ Pages:
 - **Downloads** — job list with search, status filtering, pagination, and job actions (pause/resume/retry/import/cancel/resolve)
 - **Library** — search and manage imported movies, re-download from Saved
   torrents, or browse Jellyfin and request a scan
+- **Catalog** — maintain a movie and TV journal, view file and download
+  history, and review possible matches
+- **Discover** — search or browse TMDB, open title details and trailers,
+  add catalog entries, or choose a Prowlarr release
 - **History** — completed, failed, and cancelled jobs, with a badge when a
   completed job's movie was deleted
 - **System** — Transmission, storage, jobs, and Jellyfin integration status
@@ -34,6 +38,11 @@ An "Open Jellyfin" action appears when a public Jellyfin URL is configured.
 
 Dark and light themes are supported, defaulting to the OS preference and
 persisting in localStorage.
+
+Discover keeps filters and the result page when you return from a title's
+details. The Catalog and Discover pages use lazy poster references from the
+same-origin API. Torrent selection uses a modal and sends only the selected
+result ID to the backend. Settings includes the provider credits.
 
 Imported movies and Saved torrents query the importer with
 `movieDeleted=false` and `movieDeleted=true`, respectively. Deletion requires

@@ -47,6 +47,14 @@
 }
 
 @layer components {
+  .catalog-field {
+    @apply flex min-w-0 flex-col gap-1 text-sm font-medium;
+  }
+
+  .catalog-check {
+    @apply inline-flex items-center gap-2 text-sm;
+  }
+
   .card {
     @apply rounded-xl border border-edge bg-panel p-4 text-fg shadow-sm sm:p-5;
   }

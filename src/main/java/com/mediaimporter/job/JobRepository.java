@@ -31,6 +31,21 @@ public class JobRepository {
         this.jdbc = jdbc;
     }
 
+    public List<Job> unlinkedCompletedAfter(String cursor, int limit) {
+        return jdbc.sql("SELECT " + COLUMNS + """
+                 FROM jobs WHERE id > :cursor AND status = 'COMPLETED' AND library_path IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM catalog_jobs WHERE job_id = jobs.id)
+                 ORDER BY id LIMIT :limit
+                """).param("cursor", cursor).param("limit", limit).query(MAPPER).list();
+    }
+
+    public List<Job> catalogHistory(String catalogId) {
+        return jdbc.sql("SELECT " + COLUMNS + """
+                 FROM jobs WHERE id IN (SELECT job_id FROM catalog_jobs WHERE catalog_id = :id)
+                 ORDER BY created_at DESC, id
+                """).param("id", catalogId).query(MAPPER).list();
+    }
+
     public boolean insert(Job job) {
         int rows = jdbc.sql("""
                         INSERT INTO jobs (id, source, source_type, source_redacted, media_type, title_hint,
@@ -44,8 +59,8 @@ public class JobRepository {
                             :etaSeconds, :totalBytes, :downloadedBytes, :downloadDir, :targetPath,
                             :libraryPath, :failureCode, :failureMessage, :reviewReason, :selectedFileIndex,
                             :retryCount, :nextAttemptAt, :createdAt, :updatedAt, :completedAt, :movieDeletedAt, :version
-                        WHERE :sourceType <> 'TORRENT_URL' OR NOT EXISTS (
-                            SELECT 1 FROM jobs WHERE source_type = 'TORRENT_URL' AND source = :source
+                        WHERE :sourceType = 'MAGNET' OR NOT EXISTS (
+                            SELECT 1 FROM jobs WHERE source_type = :sourceType AND source = :source
                               AND status NOT IN ('COMPLETED', 'CANCELLED')
                         )
                         """)

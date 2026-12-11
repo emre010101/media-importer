@@ -1,6 +1,6 @@
 # media-importer
 
-Self-hosted movie importer for Jellyfin. Give it a magnet link or an HTTP(S)
+Self-hosted movie and TV importer with a personal viewing catalog. Give it a magnet link or an HTTP(S)
 `.torrent` URL; it submits the torrent to Transmission over JSON-RPC, watches
 the download, verifies it, and publishes a clean movie folder into your
 Jellyfin library. The core stack is two Docker services: **media-importer** and
@@ -28,7 +28,7 @@ Jellyfin library. The core stack is two Docker services: **media-importer** and
   source downloads. No partial files in the library and no silent overwrite.
 - **Jellyfin naming**: `Movie Title (Year)/Movie Title (Year).mkv` with
   preserved subtitle language/accessibility suffixes (`.en`, `.en.forced`,
-  `.en.sdh`, ...). No external metadata lookup and no invented year.
+  `.en.sdh`, ...). The import planner infers names offline and requires a movie year.
 - **Review workflow** for ambiguous files, missing years, conflicts, or
   external changes; resolve title/year/file index and re-import.
 - **Versioned API** under `/api/v1`, pagination/filtering, structured errors,
@@ -45,6 +45,10 @@ Jellyfin library. The core stack is two Docker services: **media-importer** and
   torrent sources stay available after the imported files are removed.
 - **TV episode imports** place individual episodes and labeled season packs in
   a separate Jellyfin Shows library.
+- **Personal Catalog** logs movies and TV shows with watched status, viewing
+  history, favourites, a watchlist, personal ratings, and private notes.
+- **On-demand Discover and torrent search** use optional TMDB, OMDb, and
+  Prowlarr connections. A selected release enters the regular Transmission queue.
 - **Recovery** after restart for interrupted submissions and imports, plus
   detection of duplicate jobs and interrupted deletions.
 
@@ -164,6 +168,105 @@ Then browse `http://127.0.0.1:8080/swagger-ui.html`.
 See [docs/deployment.md](docs/deployment.md) for Raspberry Pi and Windows
 walkthroughs, permissions, upgrades, backups, and troubleshooting.
 
+## Personal Catalog and Discover
+
+Open **Catalog** in the web dashboard. Choose **Add manually** to log a title
+with its type and optional year, or save a metadata result from **Discover**.
+**Mark watched** records a viewing in one click. Use **Add viewing** to record
+a date, location or service, or a rewatch. The journal form accepts a rating
+from 0 to 10. Clear the rating field or notes and save to remove them.
+
+The startup migration links completed imports using their recorded library
+paths. It groups TV seasons in the same show folder. Catalog details list
+current local availability, file versions, and linked jobs. Use **Link
+metadata** to select a verified match for an imported or manually added title.
+Review **Possible matches** before linking downloads across catalog entries.
+File deletion and Transmission cleanup preserve the journal, job history,
+and reusable sources. If a link expires, **Find torrents** can locate a new one.
+
+**Discover** supports title searches and filter-only browsing. Clear the title
+field for filter-only browsing. The editable defaults are 2020 onward and 7.0+.
+IMDb mode verifies up to five candidates per page through OMDb and applies
+the requested score and vote thresholds to IMDb data. Use **Next** to check
+additional candidates, including when a filtered page is empty. **Hide watched**
+uses the verified TMDB identity of titles in your catalog.
+
+### Configure providers
+
+Set the optional values in the importer's `.env`. Manual catalog logging
+and the core downloader work with all three providers disabled.
+
+| Variable | Purpose |
+| --- | --- |
+| `TMDB_READ_TOKEN` | TMDB API Read Access Token from your account API settings. Enables Discover and catalog metadata matches. |
+| `TMDB_TIMEOUT` | Metadata and poster request deadline, default `3s`. |
+| `OMDB_API_KEY` | Optional OMDb key for verified IMDb scores and vote counts. |
+| `OMDB_TIMEOUT` | OMDb request deadline, default `2s`. |
+| `PROWLARR_BASE_URL` | Base URL reachable from the importer, including any configured URL prefix. Include the scheme and omit `/api/v1`. |
+| `PROWLARR_API_KEY` | API key under Prowlarr **Settings → General**. |
+| `PROWLARR_TIMEOUT` | Prowlarr request deadline, default `12s`. |
+| `PROWLARR_INDEXER_IDS` | Optional comma-separated numeric IDs of torrent indexers to query. Blank selects all eligible torrent indexers. |
+
+Use your own keys. Provider data is attributed in dashboard **Settings →
+Credits**. The personal catalog saves selected metadata snapshots and
+poster references for local use. Review your provider terms before reuse
+or redistribution. [TMDB API and attribution](https://developer.themoviedb.org/docs/faq)
+· [OMDb key and licence](https://www.omdbapi.com/apikey.aspx)
+· [Prowlarr API](https://prowlarr.com/docs/api/)
+
+For an existing Prowlarr install, provide its URL and key and enable interactive
+search on at least one torrent indexer. To run it beside this stack, start the
+importer first, then attach Prowlarr to the same Docker network. This command
+works in PowerShell and Bash with Docker in Linux-container mode.
+
+```text
+docker run -d --name prowlarr --network media-importer_default -p 127.0.0.1:9696:9696 -v media-importer-prowlarr:/config --restart unless-stopped lscr.io/linuxserver/prowlarr:latest
+```
+
+Open `http://127.0.0.1:9696` on the Docker host. For a remote Pi use an SSH
+forward to port 9696. In the importer's `.env`, set
+`PROWLARR_BASE_URL=http://prowlarr:9696` and the Prowlarr API key. Replace the
+network name if you use a custom Compose project name. If the stack network is
+recreated, reconnect the standalone Prowlarr container to it.
+
+**Find torrents** lists releases and shows unknown values where the indexer
+omits fields. If the structured search returns no releases, the importer
+retries in the same category with the title and year as keywords, then with the
+title alone if needed. Check the release name before choosing **Queue release**. TV search
+offers labelled single episodes and single-season releases. Actual files still
+go through the TV planner and may require review. Keep Prowlarr's configuration
+volume when migrating hosts so its protected download links can still be resolved.
+An indexer can expire a saved link at any time.
+
+### Test on Windows and update the Raspberry Pi
+
+On Windows, start Docker Desktop and build from PowerShell in your checkout.
+
+```powershell
+.\scripts\setup.ps1 -Web -Jellyfin -Up
+Invoke-RestMethod http://127.0.0.1:3000/api/v1/catalog/capabilities
+```
+
+Open `http://127.0.0.1:3000`. Add a title manually, mark it watched, and log a
+rewatch to test the journal without provider keys. Restart the stack to check
+that your catalog persists. To apply new provider settings after editing
+`.env`, run `docker compose --profile web up -d media-importer`.
+
+On an existing Pi checkout, update the code and run the setup script using the
+same `.env` and persisted app data.
+
+```bash
+cd ~/media-importer
+git pull --ff-only
+bash scripts/setup.sh --web --jellyfin --up
+```
+
+For media on a separate filesystem, add `--mount /mnt/media-usb`, or substitute
+your NVMe mount point. Use the command as shown for local storage. Open the web
+dashboard using the Pi's configured bind address or an SSH forward. Protect
+the SQLite app data in your backups because it includes the journal and saved
+sources. The dashboard shares the existing access boundary for that host.
+
 ## Delete an imported movie and download it again
 
 In the dashboard, open **Library → Imported movies**, find the movie, and
@@ -281,6 +384,14 @@ roots).
 | `POST` | `/api/v1/jobs/{id}/resolve` | Resolve `NEEDS_REVIEW` with `title`, `year`, `fileIndex`. |
 | `POST` | `/api/v1/jobs/{id}/import` | Explicitly import a `READY_TO_IMPORT` job (needed when auto-import is disabled). |
 | `GET` | `/api/v1/status` | App/Transmission/storage/job summary. |
+| `GET`, `POST` | `/api/v1/catalog` | Page through catalog summaries or add a manual title. |
+| `GET` | `/api/v1/catalog/{id}` | Catalog metadata, journal, matches, files, and linked downloads. |
+| `POST` | `/api/v1/catalog/from-metadata` | Save verified metadata and optionally attach or mark watched. |
+| `PUT` | `/api/v1/catalog/{id}/journal` | Save watched, favourite, watchlist, personal rating, and notes. |
+| `POST` | `/api/v1/catalog/{id}/watched`, `/api/v1/catalog/{id}/viewings` | Mark watched or record another viewing. |
+| `GET` | `/api/v1/catalog/capabilities`, `/api/v1/discover` | Configured providers and filtered discovery results. |
+| `GET` | `/api/v1/catalog/{id}/torrents`, `/api/v1/discover/{type}/{id}/torrents` | List Prowlarr releases with temporary selection IDs. |
+| `POST` | `/api/v1/catalog/torrent-selections/{id}/queue` | Queue the chosen release through Transmission. |
 | `GET` | `/api/v1/jellyfin/status` | Optional Jellyfin integration status (never fails import pipeline). |
 | `POST` | `/api/v1/jellyfin/scan` | Request a coalesced Jellyfin library refresh (`202`). |
 | `POST` | `/api/v1/jellyfin/library/scan` | Alias for `/api/v1/jellyfin/scan`. |

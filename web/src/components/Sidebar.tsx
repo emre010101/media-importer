@@ -1,14 +1,16 @@
 import { useState } from 'react';
-import { ArrowUpRight, Clapperboard, Download, History, LayoutDashboard, Library, Menu, Monitor, Settings, X } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Clapperboard, Compass, Download, History, LayoutDashboard, Library, Menu, Monitor, Settings, X } from 'lucide-react';
 import type { JellyfinStatus, SystemStatus } from '../lib/api';
 import { ThemeToggle } from './ThemeToggle';
 
-export type Page = 'overview' | 'downloads' | 'library' | 'history' | 'system' | 'settings';
+export type Page = 'overview' | 'downloads' | 'library' | 'catalog' | 'discover' | 'history' | 'system' | 'settings';
 
 const PAGES = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'downloads', label: 'Downloads', icon: Download },
   { id: 'library', label: 'Library', icon: Library },
+  { id: 'catalog', label: 'Catalog', icon: BookOpen },
+  { id: 'discover', label: 'Discover', icon: Compass },
   { id: 'history', label: 'History', icon: History },
   { id: 'system', label: 'System', icon: Monitor },
   { id: 'settings', label: 'Settings', icon: Settings },

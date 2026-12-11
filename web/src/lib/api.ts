@@ -48,6 +48,87 @@ export interface PageResponse<T> {
   totalPages: number;
 }
 
+export type MediaType = 'MOVIE' | 'TV';
+export type RatingSource = 'TMDB' | 'IMDB';
+
+export interface ExternalRating {
+  value: number;
+  votes: number | null;
+  source: string;
+}
+
+export interface Metadata {
+  mediaType: MediaType;
+  title: string;
+  year: number | null;
+  tmdbId: number;
+  imdbId: string | null;
+  overview: string | null;
+  genres: string[];
+  runtimeMinutes: number | null;
+  posterRef: string | null;
+  trailerKey: string | null;
+  tmdbRating: ExternalRating | null;
+  imdbRating: ExternalRating | null;
+}
+
+export interface Journal {
+  watched: boolean;
+  favourite: boolean;
+  watchlist: boolean;
+  personalRating: number | null;
+  notes: string | null;
+}
+
+export interface CatalogTitle extends Journal {
+  id: string;
+  mediaType: MediaType;
+  title: string;
+  year: number | null;
+  tmdbId: number | null;
+  imdbId: string | null;
+  metadata: Metadata | null;
+}
+
+export interface CatalogSummary {
+  item: CatalogTitle;
+  available: boolean;
+}
+
+export interface CatalogDetail {
+  title: CatalogSummary;
+  viewings: { id: string; viewedOn: string | null; platform: string | null; recordedAt: string }[];
+  downloads: { job: Job; available: boolean; reusable: boolean; files: { path: string; available: boolean }[] }[];
+  matches: { id: string; title: string; year: number | null; hasDownloads: boolean }[];
+}
+
+export interface CatalogCapabilities {
+  tmdb: boolean;
+  imdb: boolean;
+  prowlarr: boolean;
+}
+
+export interface DiscoveryPage {
+  results: Metadata[];
+  page: number;
+  hasMore: boolean;
+  candidates: number;
+  imdbRated: number;
+  imdbUnavailable: number;
+}
+
+export interface TorrentRelease {
+  selectionId: string | null;
+  name: string;
+  indexer: string | null;
+  resolution: string | null;
+  codec: string | null;
+  size: number | null;
+  seeders: number | null;
+  leechers: number | null;
+  unavailableReason: string | null;
+}
+
 export interface SystemStatus {
   timestamp: string;
   application: string;
@@ -176,6 +257,83 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  catalogCapabilities(signal?: AbortSignal) {
+    return request<CatalogCapabilities>('/api/v1/catalog/capabilities', { signal });
+  },
+
+  catalog(q: string, type: MediaType | '', page: number, signal?: AbortSignal) {
+    const query = new URLSearchParams({ q, page: String(page) });
+    if (type) query.set('mediaType', type);
+    return request<PageResponse<CatalogSummary>>(`/api/v1/catalog?${query}`, { signal });
+  },
+
+  catalogDetail(id: string, signal?: AbortSignal) {
+    return request<CatalogDetail>(`/api/v1/catalog/${encodeURIComponent(id)}`, { signal });
+  },
+
+  addCatalogTitle(input: { title: string; mediaType: MediaType; year: number | null }) {
+    return request<CatalogTitle>('/api/v1/catalog', { method: 'POST', body: JSON.stringify(input) });
+  },
+
+  saveCatalogMetadata(mediaType: MediaType, tmdbId: number, watched: boolean, attachTo?: string) {
+    return request<CatalogTitle>('/api/v1/catalog/from-metadata', {
+      method: 'POST', body: JSON.stringify({ mediaType, tmdbId, watched, attachTo }),
+    });
+  },
+
+  saveJournal(id: string, input: Journal) {
+    return request<void>(`/api/v1/catalog/${encodeURIComponent(id)}/journal`, {
+      method: 'PUT', body: JSON.stringify(input),
+    });
+  },
+
+  markWatched(id: string) {
+    return request<void>(`/api/v1/catalog/${encodeURIComponent(id)}/watched`, { method: 'POST' });
+  },
+
+  addViewing(id: string, viewedOn: string | null, platform: string | null) {
+    return request<void>(`/api/v1/catalog/${encodeURIComponent(id)}/viewings`, {
+      method: 'POST', body: JSON.stringify({ viewedOn, platform }),
+    });
+  },
+
+  moveCatalogDownloads(to: string, from: string) {
+    return request<void>(`/api/v1/catalog/${encodeURIComponent(to)}/imports/${encodeURIComponent(from)}`, {
+      method: 'POST',
+    });
+  },
+
+  queueCatalogDownload(id: string, jobId: string) {
+    return request<Job>(`/api/v1/catalog/${encodeURIComponent(id)}/downloads/${encodeURIComponent(jobId)}/queue`,
+      { method: 'POST' });
+  },
+
+  discover(query: URLSearchParams, signal?: AbortSignal) {
+    return request<DiscoveryPage>(`/api/v1/discover?${query}`, { signal });
+  },
+
+  discoveryGenres(type: MediaType, signal?: AbortSignal) {
+    return request<{ id: number; name: string }[]>(`/api/v1/discover/genres?mediaType=${type}`, { signal });
+  },
+
+  discoveryDetails(type: MediaType, id: number, imdb: boolean, signal?: AbortSignal) {
+    return request<Metadata>(`/api/v1/discover/${type}/${id}?imdb=${imdb}`, { signal });
+  },
+
+  findTorrents(target: { catalogId: string } | { type: MediaType; tmdbId: number }, signal?: AbortSignal) {
+    const path = 'catalogId' in target ? `catalog/${encodeURIComponent(target.catalogId)}`
+      : `discover/${target.type}/${target.tmdbId}`;
+    return request<TorrentRelease[]>(`/api/v1/${path}/torrents`, { signal });
+  },
+
+  queueTorrent(id: string) {
+    return request<Job>(`/api/v1/catalog/torrent-selections/${encodeURIComponent(id)}/queue`, { method: 'POST' });
+  },
+
+  posterUrl(reference: string) {
+    return `/api/v1/catalog/posters/${encodeURIComponent(reference)}`;
+  },
+
   listJobs(
     params: { page?: number; size?: number; status?: string; q?: string; movieDeleted?: boolean; mediaType?: 'MOVIE' | 'TV' } = {},
     signal?: AbortSignal,

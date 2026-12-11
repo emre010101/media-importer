@@ -554,6 +554,20 @@ stale staging directory is removed.
 
 ## 11. Results recorded in this workspace
 
+The personal catalog update passed 98 Java tests and packaged with
+`mvn verify` in the Java 25 container. The frontend passed 17 unit tests,
+the Astro production build, and six Chromium tests. New coverage includes a
+V4 to V5 database upgrade, repeated backfill and ambiguous matches, offline
+journal entries, retention after deletion, provider failures and ratings,
+and submitting a protected Prowlarr selection through the importer. TMDB,
+OMDb, and Prowlarr responses were mocked in automated tests.
+
+On Windows Docker Desktop, isolated Compose services passed the API health,
+Transmission connectivity, and Nginx page and API checks. Creating an
+offline TV title, marking it watched, and logging a dated rewatch left two
+persisted viewings after restarting the importer. The live smoke test used
+temporary storage and disabled all optional providers.
+
 The TV and deployment update passed all 89 Java tests and packaged with
 `mvn verify` in the Java 25 container. The frontend passed 17 unit tests and
 3 Chromium tests. Isolated checks verified the Nginx outage response,
